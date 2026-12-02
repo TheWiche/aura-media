@@ -59,9 +59,16 @@ class AppConstants {
   static const String prefPendingEnqueueTasks = 'aura_pending_enqueue_tasks_v1';
   static const String prefPendingMainOpenUrl = 'aura_pending_main_open_url';
 
-  // Internal music player library prefs
+  // Internal music player & Equalizer prefs
   static const String prefFavoriteTrackPaths = 'pref_vyro_favorite_tracks_v1';
   static const String prefRecentTrackPaths = 'pref_vyro_recent_tracks_v1';
+  static const String prefEqEnabled = 'pref_vyro_eq_enabled_v1';
+  static const String prefEqPreset = 'pref_vyro_eq_preset_v1';
+  static const String prefEqBands = 'pref_vyro_eq_bands_v1';
+  static const String prefEqBassBoost = 'pref_vyro_eq_bass_v1';
+  static const String prefEqVirtualizer = 'pref_vyro_eq_virtualizer_v1';
+  static const String prefEqLoudness = 'pref_vyro_eq_loudness_v1';
+  static const String prefPlaybackSpeed = 'pref_vyro_playback_speed_v1';
 
   // Music recognition (Shazam) keys
   static const String prefShazamProvider = 'pref_shazam_provider';

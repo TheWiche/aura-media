@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:permission_handler/permission_handler.dart';
+import '../../../../core/services/notification_service.dart';
 import '../../../../core/services/permission_service.dart';
 import '../../../../core/services/settings_service.dart';
 import '../../data/datasources/audio_capture_service.dart';
@@ -48,6 +49,16 @@ class MusicRecognitionCubit extends Cubit<MusicRecognitionState> {
           ),
         ) {
     _settings.changesNotifier.addListener(_onSettingsChanged);
+    unawaited(_checkInternalSupport());
+  }
+
+  Future<void> _checkInternalSupport() async {
+    try {
+      final supported = await _audioCapture.isInternalCaptureSupported();
+      if (!isClosed) {
+        emit(state.copyWith(internalCaptureSupported: supported));
+      }
+    } catch (_) {}
   }
 
   static List<RecognizedTrack> _loadHistory(SettingsService settings) {
@@ -74,9 +85,35 @@ class MusicRecognitionCubit extends Cubit<MusicRecognitionState> {
     );
   }
 
+  Future<void> switchCaptureSource(
+    AudioCaptureSource source, {
+    bool restartListening = true,
+  }) async {
+    if (state.captureSource == source && state.isBusy) return;
+    if (state.status == RecognitionStatus.analyzing) return;
+
+    emit(state.copyWith(captureSource: source, clearError: true));
+    if (state.status == RecognitionStatus.recording) {
+      await cancelListening();
+    }
+    if (isClosed) return;
+    if (restartListening) {
+      await startListening(source: source);
+    }
+  }
+
   /// Starts a single recognition session; ignores duplicate calls while busy.
-  Future<void> startListening() async {
+  Future<void> startListening({AudioCaptureSource? source}) async {
     if (state.isBusy || _isFinalizingCapture) return;
+
+    final activeSource = source ?? state.captureSource;
+    final targetMaxSeconds = activeSource == AudioCaptureSource.internalAudio
+        ? (_recordingDurationSeconds > 5.0 ? _recordingDurationSeconds : 7.0)
+        : _recordingDurationSeconds;
+
+    if (state.captureSource != activeSource) {
+      emit(state.copyWith(captureSource: activeSource));
+    }
 
     if (!_settings.hasValidRecognitionConfig()) {
       emit(
@@ -141,13 +178,14 @@ class MusicRecognitionCubit extends Cubit<MusicRecognitionState> {
         );
       });
 
-      await _audioCapture.startCapture();
+      await _audioCapture.startCapture(source: activeSource);
 
       emit(
         state.copyWith(
           status: RecognitionStatus.recording,
+          captureSource: activeSource,
           elapsedSeconds: 0.0,
-          maxSeconds: _recordingDurationSeconds,
+          maxSeconds: targetMaxSeconds,
           currentAmplitude: 0.0,
           waveformSamples: List<double>.filled(_waveformBarCount, 0.05),
           clearTrack: true,
@@ -164,19 +202,20 @@ class MusicRecognitionCubit extends Cubit<MusicRecognitionState> {
             return;
           }
           final nextElapsed = state.elapsedSeconds + 0.1;
-          final hasClearSustainedSignal = _recordingDurationSeconds > 3.2 &&
-              nextElapsed >= 3.0 &&
+          final minSmartSeconds =
+              activeSource == AudioCaptureSource.internalAudio ? 3.5 : 3.0;
+          final hasClearSustainedSignal = targetMaxSeconds > 3.2 &&
+              nextElapsed >= minSmartSeconds &&
               _recentAmplitudes.length >= 12 &&
               (_recentAmplitudes.reduce((a, b) => a + b) /
                       _recentAmplitudes.length) >=
                   0.14;
 
-          if (nextElapsed >= _recordingDurationSeconds ||
-              hasClearSustainedSignal) {
+          if (nextElapsed >= targetMaxSeconds || hasClearSustainedSignal) {
             timer.cancel();
             emit(
               state.copyWith(
-                elapsedSeconds: nextElapsed.clamp(0.0, _recordingDurationSeconds),
+                elapsedSeconds: nextElapsed.clamp(0.0, targetMaxSeconds),
               ),
             );
             unawaited(stopAndAnalyze());
@@ -238,6 +277,14 @@ class MusicRecognitionCubit extends Cubit<MusicRecognitionState> {
       );
 
       await _appendHistory(track);
+      if (state.captureSource == AudioCaptureSource.internalAudio) {
+        unawaited(
+          NotificationService.instance.showRecognitionResultNotification(
+            title: track.title,
+            artist: track.artist,
+          ),
+        );
+      }
       if (!isClosed) {
         emit(
           state.copyWith(

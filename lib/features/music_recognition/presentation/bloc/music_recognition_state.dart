@@ -1,8 +1,11 @@
 import 'package:equatable/equatable.dart';
+import '../../data/datasources/audio_capture_service.dart';
 import '../../data/models/recognized_track.dart';
 
 class MusicRecognitionState extends Equatable {
   final RecognitionStatus status;
+  final AudioCaptureSource captureSource;
+  final bool internalCaptureSupported;
   final double elapsedSeconds;
   final double maxSeconds;
   final double currentAmplitude;
@@ -16,6 +19,8 @@ class MusicRecognitionState extends Equatable {
 
   const MusicRecognitionState({
     this.status = RecognitionStatus.idle,
+    this.captureSource = AudioCaptureSource.microphone,
+    this.internalCaptureSupported = false,
     this.elapsedSeconds = 0.0,
     this.maxSeconds = 4.5,
     this.currentAmplitude = 0.0,
@@ -40,6 +45,8 @@ class MusicRecognitionState extends Equatable {
 
   MusicRecognitionState copyWith({
     RecognitionStatus? status,
+    AudioCaptureSource? captureSource,
+    bool? internalCaptureSupported,
     double? elapsedSeconds,
     double? maxSeconds,
     double? currentAmplitude,
@@ -55,6 +62,9 @@ class MusicRecognitionState extends Equatable {
   }) {
     return MusicRecognitionState(
       status: status ?? this.status,
+      captureSource: captureSource ?? this.captureSource,
+      internalCaptureSupported:
+          internalCaptureSupported ?? this.internalCaptureSupported,
       elapsedSeconds: elapsedSeconds ?? this.elapsedSeconds,
       maxSeconds: maxSeconds ?? this.maxSeconds,
       currentAmplitude: currentAmplitude ?? this.currentAmplitude,
@@ -72,6 +82,8 @@ class MusicRecognitionState extends Equatable {
   @override
   List<Object?> get props => [
         status,
+        captureSource,
+        internalCaptureSupported,
         elapsedSeconds,
         maxSeconds,
         currentAmplitude,

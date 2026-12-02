@@ -34,6 +34,59 @@ class NativePlayerStateEvent {
   }
 }
 
+class EqualizerHardwareInfo {
+  final bool supported;
+  final bool enabled;
+  final int numberOfBands;
+  final int minLevelMb;
+  final int maxLevelMb;
+  final List<int> centerFreqsHz;
+  final List<int> bandLevelsMb;
+  final int bassStrength;
+  final int virtualizerStrength;
+  final int loudnessGainMb;
+  final double playbackSpeed;
+
+  const EqualizerHardwareInfo({
+    this.supported = true,
+    this.enabled = false,
+    this.numberOfBands = 5,
+    this.minLevelMb = -1500,
+    this.maxLevelMb = 1500,
+    this.centerFreqsHz = const [60, 230, 910, 3600, 14000],
+    this.bandLevelsMb = const [0, 0, 0, 0, 0],
+    this.bassStrength = 0,
+    this.virtualizerStrength = 0,
+    this.loudnessGainMb = 0,
+    this.playbackSpeed = 1.0,
+  });
+
+  factory EqualizerHardwareInfo.fromMap(Map<dynamic, dynamic> map) {
+    final freqs = (map['centerFreqsHz'] as List<dynamic>?)
+            ?.map((e) => (e as num).toInt())
+            .toList() ??
+        const [60, 230, 910, 3600, 14000];
+    final bands = (map['bandLevelsMb'] as List<dynamic>?)
+            ?.map((e) => (e as num).toInt())
+            .toList() ??
+        List.filled(freqs.length, 0);
+
+    return EqualizerHardwareInfo(
+      supported: map['supported'] as bool? ?? true,
+      enabled: map['enabled'] as bool? ?? false,
+      numberOfBands: (map['numberOfBands'] as num?)?.toInt() ?? freqs.length,
+      minLevelMb: (map['minLevelMb'] as num?)?.toInt() ?? -1500,
+      maxLevelMb: (map['maxLevelMb'] as num?)?.toInt() ?? 1500,
+      centerFreqsHz: freqs,
+      bandLevelsMb: bands,
+      bassStrength: (map['bassStrength'] as num?)?.toInt() ?? 0,
+      virtualizerStrength: (map['virtualizerStrength'] as num?)?.toInt() ?? 0,
+      loudnessGainMb: (map['loudnessGainMb'] as num?)?.toInt() ?? 0,
+      playbackSpeed: (map['playbackSpeed'] as num?)?.toDouble() ?? 1.0,
+    );
+  }
+}
+
 abstract class VyroAudioPlayerService {
   Stream<NativePlayerStateEvent> get stateStream;
 
@@ -44,6 +97,16 @@ abstract class VyroAudioPlayerService {
   Future<NativePlayerStateEvent> stop();
   Future<List<VyroAudioTrack>> scanDirectories(List<String> directories);
   Future<VyroAudioTrack?> readMetadata(String path);
+
+  Future<EqualizerHardwareInfo> getEqualizerInfo();
+  Future<EqualizerHardwareInfo> setEqualizerEnabled(bool enabled);
+  Future<EqualizerHardwareInfo> setEqualizerBand(int band, int levelMb);
+  Future<EqualizerHardwareInfo> setAllEqualizerBands(List<int> levelsMb);
+  Future<EqualizerHardwareInfo> setBassBoost(int strength);
+  Future<EqualizerHardwareInfo> setVirtualizer(int strength);
+  Future<EqualizerHardwareInfo> setLoudnessGain(int gainMb);
+  Future<void> setPlaybackSpeed(double speed);
+
   void dispose();
 }
 
@@ -133,6 +196,108 @@ class NativeAndroidAudioPlayerService implements VyroAudioPlayerService {
   }
 
   @override
+  Future<EqualizerHardwareInfo> getEqualizerInfo() async {
+    if (!Platform.isAndroid) return const EqualizerHardwareInfo();
+    try {
+      final res =
+          await _channel.invokeMethod<Map<dynamic, dynamic>>('getEqualizerInfo');
+      return res != null
+          ? EqualizerHardwareInfo.fromMap(res)
+          : const EqualizerHardwareInfo();
+    } catch (_) {
+      return const EqualizerHardwareInfo();
+    }
+  }
+
+  @override
+  Future<EqualizerHardwareInfo> setEqualizerEnabled(bool enabled) async {
+    if (!Platform.isAndroid) return EqualizerHardwareInfo(enabled: enabled);
+    final res = await _channel.invokeMethod<Map<dynamic, dynamic>>(
+      'setEqualizerEnabled',
+      {'enabled': enabled},
+    );
+    return res != null
+        ? EqualizerHardwareInfo.fromMap(res)
+        : EqualizerHardwareInfo(enabled: enabled);
+  }
+
+  @override
+  Future<EqualizerHardwareInfo> setEqualizerBand(int band, int levelMb) async {
+    if (!Platform.isAndroid) return const EqualizerHardwareInfo();
+    final res = await _channel.invokeMethod<Map<dynamic, dynamic>>(
+      'setEqualizerBand',
+      {'band': band, 'levelMb': levelMb},
+    );
+    return res != null
+        ? EqualizerHardwareInfo.fromMap(res)
+        : const EqualizerHardwareInfo();
+  }
+
+  @override
+  Future<EqualizerHardwareInfo> setAllEqualizerBands(List<int> levelsMb) async {
+    if (!Platform.isAndroid) {
+      return EqualizerHardwareInfo(bandLevelsMb: levelsMb);
+    }
+    final res = await _channel.invokeMethod<Map<dynamic, dynamic>>(
+      'setAllEqualizerBands',
+      {'levelsMb': levelsMb},
+    );
+    return res != null
+        ? EqualizerHardwareInfo.fromMap(res)
+        : EqualizerHardwareInfo(bandLevelsMb: levelsMb);
+  }
+
+  @override
+  Future<EqualizerHardwareInfo> setBassBoost(int strength) async {
+    if (!Platform.isAndroid) {
+      return EqualizerHardwareInfo(bassStrength: strength);
+    }
+    final res = await _channel.invokeMethod<Map<dynamic, dynamic>>(
+      'setBassBoost',
+      {'strength': strength},
+    );
+    return res != null
+        ? EqualizerHardwareInfo.fromMap(res)
+        : EqualizerHardwareInfo(bassStrength: strength);
+  }
+
+  @override
+  Future<EqualizerHardwareInfo> setVirtualizer(int strength) async {
+    if (!Platform.isAndroid) {
+      return EqualizerHardwareInfo(virtualizerStrength: strength);
+    }
+    final res = await _channel.invokeMethod<Map<dynamic, dynamic>>(
+      'setVirtualizer',
+      {'strength': strength},
+    );
+    return res != null
+        ? EqualizerHardwareInfo.fromMap(res)
+        : EqualizerHardwareInfo(virtualizerStrength: strength);
+  }
+
+  @override
+  Future<EqualizerHardwareInfo> setLoudnessGain(int gainMb) async {
+    if (!Platform.isAndroid) {
+      return EqualizerHardwareInfo(loudnessGainMb: gainMb);
+    }
+    final res = await _channel.invokeMethod<Map<dynamic, dynamic>>(
+      'setLoudnessGain',
+      {'gainMb': gainMb},
+    );
+    return res != null
+        ? EqualizerHardwareInfo.fromMap(res)
+        : EqualizerHardwareInfo(loudnessGainMb: gainMb);
+  }
+
+  @override
+  Future<void> setPlaybackSpeed(double speed) async {
+    if (!Platform.isAndroid) return;
+    try {
+      await _channel.invokeMethod<bool>('setPlaybackSpeed', {'speed': speed});
+    } catch (_) {}
+  }
+
+  @override
   Future<List<VyroAudioTrack>> scanDirectories(List<String> directories) async {
     if (!Platform.isAndroid) {
       return const [];
@@ -191,7 +356,6 @@ class LocalAudioLibraryScanner {
     'flac',
   };
 
-  /// Resolves all candidate local directories containing downloaded VYRO / Aura audio.
   static Future<List<String>> collectAudioDirectories({
     List<DownloadTask> completedAudioTasks = const [],
   }) async {
@@ -222,8 +386,6 @@ class LocalAudioLibraryScanner {
     return dirs.toList();
   }
 
-  /// Merges native scanned files with completed download task records so tracks retain
-  /// YouTube author names and remote thumbnails even if an audio container has no ID3 cover.
   static Future<List<VyroAudioTrack>> loadLibrary({
     required VyroAudioPlayerService playerService,
     List<DownloadTask> completedAudioTasks = const [],

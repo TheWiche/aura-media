@@ -17,6 +17,7 @@ import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.media.MediaRecorder
 import android.media.MediaScannerConnection
+import android.media.projection.MediaProjectionManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
@@ -48,6 +49,7 @@ class NativeBridge(
         const val AUDIO_CHANNEL = "com.vyro.app/audio_extractor"
         const val NATIVE_CHANNEL = "com.vyro.app/native"
         const val REQUEST_PICK_DIRECTORY = 41091
+        const val REQUEST_MEDIA_PROJECTION = 41092
         const val EXTRA_OPEN_URL = "com.vyro.app.EXTRA_OPEN_URL"
         const val ACTION_PASTE_AND_ANALYZE = "com.vyro.app.ACTION_PASTE_AND_ANALYZE"
         const val ACTION_LISTEN_MUSIC = "com.vyro.app.ACTION_LISTEN_MUSIC"
@@ -60,10 +62,14 @@ class NativeBridge(
     private var nativeChannel: MethodChannel? = null
     private var playerChannel: MethodChannel? = null
     private var pendingDirectoryResult: MethodChannel.Result? = null
+    private var pendingProjectionResult: MethodChannel.Result? = null
+    private var pendingProjectionSampleRate: Int = 44100
 
     private val captureLock = Any()
     @Volatile
     private var isCapturingAudio = false
+    @Volatile
+    private var isInternalCaptureActive = false
     private var audioCaptureThread: Thread? = null
     private var activeAudioRecord: AudioRecord? = null
     private var activeCaptureFile: File? = null
@@ -102,6 +108,7 @@ class NativeBridge(
         playerChannel = null
         activity = null
         pendingDirectoryResult = null
+        pendingProjectionResult = null
     }
 
     fun notifyNewShareIntent(sharedText: String) {
@@ -123,6 +130,20 @@ class NativeBridge(
     }
 
     fun handleActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
+        if (requestCode == REQUEST_MEDIA_PROJECTION) {
+            val pending = pendingProjectionResult
+            pendingProjectionResult = null
+            if (pending == null) return true
+
+            if (resultCode != Activity.RESULT_OK || data == null) {
+                pending.error("PERMISSION_DENIED", "Permiso de captura de audio interno cancelado", null)
+                return true
+            }
+
+            startInternalCaptureService(resultCode, data, pendingProjectionSampleRate, pending)
+            return true
+        }
+
         if (requestCode != REQUEST_PICK_DIRECTORY) return false
         val pending = pendingDirectoryResult
         pendingDirectoryResult = null
@@ -358,14 +379,30 @@ class NativeBridge(
                 }
             }
 
+            "isInternalAudioCaptureSupported" -> {
+                result.success(Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
+            }
+
             "startAudioCapture" -> {
                 val sampleRate = call.argument<Int>("sampleRate") ?: 44100
+                isInternalCaptureActive = false
                 startAudioCapture(sampleRate, result)
+            }
+
+            "startInternalAudioCapture" -> {
+                val sampleRate = call.argument<Int>("sampleRate") ?: 44100
+                requestInternalAudioCapture(sampleRate, result)
             }
 
             "stopAudioCapture" -> {
                 backgroundExecutor.execute {
-                    val info = stopAudioCaptureInternal()
+                    val info = if (isInternalCaptureActive) {
+                        isInternalCaptureActive = false
+                        VyroAudioCaptureService.setCallbacks(null, null)
+                        VyroAudioCaptureService.stopAndCollect(context)
+                    } else {
+                        stopAudioCaptureInternal()
+                    }
                     mainHandler.post {
                         result.success(info)
                     }
@@ -374,7 +411,13 @@ class NativeBridge(
 
             "cancelAudioCapture" -> {
                 backgroundExecutor.execute {
-                    cancelAudioCaptureInternal(deleteFile = true)
+                    if (isInternalCaptureActive) {
+                        isInternalCaptureActive = false
+                        VyroAudioCaptureService.setCallbacks(null, null)
+                        VyroAudioCaptureService.cancel(context, deleteFile = true)
+                    } else {
+                        cancelAudioCaptureInternal(deleteFile = true)
+                    }
                     mainHandler.post {
                         result.success(true)
                     }
@@ -1145,6 +1188,85 @@ class NativeBridge(
             "durationMs" to durationMs,
             "byteCount" to file.length(),
         )
+    }
+
+    private fun requestInternalAudioCapture(sampleRate: Int, result: MethodChannel.Result) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            result.error(
+                "UNSUPPORTED_ANDROID",
+                "La captura de audio interno requiere Android 10 o superior",
+                null
+            )
+            return
+        }
+        if (context.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            result.error("PERMISSION_DENIED", "Microphone permission not granted", null)
+            return
+        }
+        val host = activity
+        if (host == null) {
+            result.error("NO_ACTIVITY", "Internal audio capture requires an active Activity", null)
+            return
+        }
+
+        pendingProjectionResult?.error("CANCELED", "Replaced by new request", null)
+        pendingProjectionResult = result
+        pendingProjectionSampleRate = sampleRate
+
+        try {
+            val mgr =
+                host.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+            host.startActivityForResult(mgr.createScreenCaptureIntent(), REQUEST_MEDIA_PROJECTION)
+        } catch (e: Exception) {
+            pendingProjectionResult = null
+            result.error("PROJECTION_ERROR", e.message, null)
+        }
+    }
+
+    private fun startInternalCaptureService(
+        resultCode: Int,
+        data: Intent,
+        sampleRate: Int,
+        result: MethodChannel.Result,
+    ) {
+        VyroAudioCaptureService.setCallbacks(
+            onAmplitude = { level ->
+                mainHandler.post {
+                    nativeChannel?.invokeMethod("onAudioAmplitude", level)
+                }
+            },
+            onStarted = { ok, err ->
+                mainHandler.post {
+                    if (ok) {
+                        isInternalCaptureActive = true
+                        result.success(true)
+                    } else {
+                        isInternalCaptureActive = false
+                        result.error("INTERNAL_CAPTURE_FAILED", err ?: "Error de captura", null)
+                    }
+                }
+            }
+        )
+
+        val intent = Intent(context, VyroAudioCaptureService::class.java).apply {
+            action = VyroAudioCaptureService.ACTION_START
+            putExtra(VyroAudioCaptureService.EXTRA_RESULT_CODE, resultCode)
+            putExtra(VyroAudioCaptureService.EXTRA_RESULT_DATA, data)
+            putExtra(VyroAudioCaptureService.EXTRA_SAMPLE_RATE, sampleRate)
+        }
+
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
+            }
+        } catch (e: Exception) {
+            VyroAudioCaptureService.setCallbacks(null, null)
+            result.error("SERVICE_START_FAILED", e.message, null)
+        }
     }
 
     private fun cancelAudioCaptureInternal(deleteFile: Boolean) {

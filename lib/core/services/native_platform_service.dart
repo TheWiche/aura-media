@@ -282,12 +282,36 @@ class NativePlatformService {
     }
   }
 
-  /// Starts native 44.1 kHz mono 16-bit PCM capture on Android.
+  /// Returns whether Android 10+ internal AudioPlaybackCapture is supported.
+  Future<bool> isInternalAudioCaptureSupported() async {
+    if (!Platform.isAndroid) return false;
+    try {
+      final supported = await _channel.invokeMethod<bool>(
+        'isInternalAudioCaptureSupported',
+      );
+      return supported ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Starts native 44.1 kHz mono 16-bit PCM capture on Android (microphone).
   Future<bool> startAudioCapture({int sampleRate = 44100}) async {
     if (!Platform.isAndroid) return false;
     _ensureMethodCallHandler();
     final ok = await _channel.invokeMethod<bool>(
       'startAudioCapture',
+      {'sampleRate': sampleRate},
+    );
+    return ok ?? false;
+  }
+
+  /// Requests Android MediaProjection permission and starts internal playback capture.
+  Future<bool> startInternalAudioCapture({int sampleRate = 44100}) async {
+    if (!Platform.isAndroid) return false;
+    _ensureMethodCallHandler();
+    final ok = await _channel.invokeMethod<bool>(
+      'startInternalAudioCapture',
       {'sampleRate': sampleRate},
     );
     return ok ?? false;

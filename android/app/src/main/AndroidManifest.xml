@@ -3,8 +3,9 @@
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
 
-    <!-- Microphone for Music Recognition -->
+    <!-- Microphone & Internal Audio Capture for Music Recognition -->
     <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION"/>
 
     <!-- Storage Permissions -->
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"/>
@@ -84,6 +85,11 @@
         <service
             android:name="com.pravera.flutter_foreground_task.service.ForegroundService"
             android:foregroundServiceType="dataSync"
+            android:exported="false" />
+        <!-- Internal Device Audio Playback Capture Service (Android 10+) -->
+        <service
+            android:name=".VyroAudioCaptureService"
+            android:foregroundServiceType="mediaProjection"
             android:exported="false" />
         <!-- FileProvider for launching specific media players -->
         <provider

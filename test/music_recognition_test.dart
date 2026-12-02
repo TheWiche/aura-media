@@ -61,6 +61,8 @@ class _FakeAudioCaptureService implements AudioCaptureService {
   int startCount = 0;
   int stopCount = 0;
   int cancelCount = 0;
+  bool internalSupported = true;
+  AudioCaptureSource? lastSource;
 
   @override
   Stream<double> get amplitudeStream => _controller.stream;
@@ -70,7 +72,14 @@ class _FakeAudioCaptureService implements AudioCaptureService {
   }
 
   @override
-  Future<void> startCapture({int sampleRate = 44100}) async {
+  Future<bool> isInternalCaptureSupported() async => internalSupported;
+
+  @override
+  Future<void> startCapture({
+    int sampleRate = 44100,
+    AudioCaptureSource source = AudioCaptureSource.microphone,
+  }) async {
+    lastSource = source;
     startCount++;
   }
 
@@ -699,8 +708,19 @@ void main() {
       await tester.pump(const Duration(milliseconds: 200));
 
       expect(find.text('Escuchando...'), findsOneWidget);
+      expect(find.text('Audio del celular'), findsOneWidget);
       expect(find.textContaining('consultas este mes'), findsNothing);
       expect(cubit.state.status, RecognitionStatus.recording);
+
+      // Switch to internal device audio capture source inside sheet
+      await tester.tap(find.text('Audio del celular'));
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 30)),
+      );
+      await tester.pump();
+      expect(cubit.state.captureSource, AudioCaptureSource.internalAudio);
+      expect(fakeCapture.lastSource, AudioCaptureSource.internalAudio);
+      expect(find.text('Escuchando audio interno...'), findsOneWidget);
 
       // Advance recording past 2.5s and tap "Analizar ya" in the UI
       await tester.pump(const Duration(milliseconds: 2600));

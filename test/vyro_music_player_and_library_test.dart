@@ -14,6 +14,7 @@ import 'package:vyro/features/music_player/data/datasources/vyro_audio_player_se
 import 'package:vyro/features/music_player/data/models/vyro_audio_track.dart';
 import 'package:vyro/features/music_player/presentation/bloc/music_player_cubit.dart';
 import 'package:vyro/features/music_player/presentation/screens/music_tab.dart';
+import 'package:vyro/features/music_player/presentation/widgets/vyro_equalizer_sheet.dart';
 
 class _FakeAudioPlayerService implements VyroAudioPlayerService {
   final StreamController<NativePlayerStateEvent> _ctrl =
@@ -24,6 +25,13 @@ class _FakeAudioPlayerService implements VyroAudioPlayerService {
   bool resumed = false;
   Duration? lastSeek;
   List<VyroAudioTrack> scannedTracks = const [];
+
+  bool eqEnabled = false;
+  List<int> eqBands = [0, 0, 0, 0, 0];
+  int bassStrength = 0;
+  int virtualizerStrength = 0;
+  int loudnessGainMb = 0;
+  double playbackSpeed = 1.0;
 
   @override
   Stream<NativePlayerStateEvent> get stateStream => _ctrl.stream;
@@ -88,6 +96,59 @@ class _FakeAudioPlayerService implements VyroAudioPlayerService {
   @override
   Future<VyroAudioTrack?> readMetadata(String path) async => null;
 
+  EqualizerHardwareInfo _currentEqInfo() => EqualizerHardwareInfo(
+        enabled: eqEnabled,
+        bandLevelsMb: List<int>.from(eqBands),
+        bassStrength: bassStrength,
+        virtualizerStrength: virtualizerStrength,
+        loudnessGainMb: loudnessGainMb,
+        playbackSpeed: playbackSpeed,
+      );
+
+  @override
+  Future<EqualizerHardwareInfo> getEqualizerInfo() async => _currentEqInfo();
+
+  @override
+  Future<EqualizerHardwareInfo> setEqualizerEnabled(bool enabled) async {
+    eqEnabled = enabled;
+    return _currentEqInfo();
+  }
+
+  @override
+  Future<EqualizerHardwareInfo> setEqualizerBand(int band, int levelMb) async {
+    if (band >= 0 && band < eqBands.length) eqBands[band] = levelMb;
+    return _currentEqInfo();
+  }
+
+  @override
+  Future<EqualizerHardwareInfo> setAllEqualizerBands(List<int> levelsMb) async {
+    eqBands = List<int>.from(levelsMb);
+    return _currentEqInfo();
+  }
+
+  @override
+  Future<EqualizerHardwareInfo> setBassBoost(int strength) async {
+    bassStrength = strength;
+    return _currentEqInfo();
+  }
+
+  @override
+  Future<EqualizerHardwareInfo> setVirtualizer(int strength) async {
+    virtualizerStrength = strength;
+    return _currentEqInfo();
+  }
+
+  @override
+  Future<EqualizerHardwareInfo> setLoudnessGain(int gainMb) async {
+    loudnessGainMb = gainMb;
+    return _currentEqInfo();
+  }
+
+  @override
+  Future<void> setPlaybackSpeed(double speed) async {
+    playbackSpeed = speed;
+  }
+
   @override
   void dispose() {
     _ctrl.close();
@@ -97,7 +158,7 @@ class _FakeAudioPlayerService implements VyroAudioPlayerService {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  group('VYRO Internal Music Player & Library', () {
+  group('VYRO Internal Music Player, Equalizer & Library', () {
     late _FakeAudioPlayerService fakePlayer;
 
     setUp(() async {
@@ -107,7 +168,8 @@ void main() {
       fakePlayer = _FakeAudioPlayerService();
     });
 
-    test('MusicPlayerCubit plays track, toggles play/pause, shuffle, repeat, favorites',
+    test(
+        'MusicPlayerCubit plays track, toggles play/pause, shuffle, repeat, favorites, EQ & speed',
         () async {
       const t1 = VyroAudioTrack(
         path: '/storage/Download/VYRO/Audio/song1.mp3',
@@ -149,10 +211,38 @@ void main() {
       cubit.cycleRepeatMode();
       expect(cubit.state.repeatMode, VyroRepeatMode.all);
 
+      // Equalizer presets, custom band, DSP effects & speed persistence
+      final rockPreset =
+          kVyroEqualizerPresets.firstWhere((p) => p.name == 'Rock');
+      await cubit.applyEqualizerPreset(rockPreset);
+      expect(cubit.state.equalizerEnabled, isTrue);
+      expect(cubit.state.equalizerPresetName, 'Rock');
+      expect(fakePlayer.eqEnabled, isTrue);
+      expect(fakePlayer.bassStrength, rockPreset.recommendedBass);
+
+      await cubit.setEqualizerBand(0, 600);
+      expect(cubit.state.equalizerPresetName, 'Personalizado');
+      expect(cubit.state.eqBandLevelsMb[0], 600);
+
+      await cubit.setLoudnessGain(800);
+      expect(cubit.state.loudnessGainMb, 800);
+
+      await cubit.setPlaybackSpeed(1.25);
+      expect(cubit.state.playbackSpeed, 1.25);
+      expect(fakePlayer.playbackSpeed, 1.25);
+
+      cubit.setSleepAfterCurrentTrack(true);
+      expect(cubit.state.hasSleepTimerActive, isTrue);
+
+      await cubit.resetEqualizer();
+      expect(cubit.state.equalizerPresetName, 'Plano');
+      expect(cubit.state.bassBoostStrength, 0);
+
       await cubit.close();
     });
 
-    testWidgets('MusicTab renders Now Playing artwork, metadata & controls',
+    testWidgets(
+        'MusicTab renders unclipped sub-tabs at 360px width & opens Equalizer DSP sheet',
         (tester) async {
       const track = VyroAudioTrack(
         path: '/storage/Download/VYRO/Audio/song1.mp3',
@@ -173,6 +263,10 @@ void main() {
       await playerCubit.refreshLibrary();
       await playerCubit.playTrack(track, queue: [track]);
 
+      tester.view.physicalSize = const Size(360, 780);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() => tester.view.resetPhysicalSize());
+
       await tester.pumpWidget(
         MultiBlocProvider(
           providers: [
@@ -192,10 +286,32 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      // Header & unclipped pills
+      expect(find.text('Música'), findsOneWidget);
+      expect(find.text('Reproductor'), findsOneWidget);
+      expect(find.text('Canciones (1)'), findsOneWidget);
+      expect(find.text('Favoritos'), findsOneWidget);
+      expect(find.text('Recientes'), findsOneWidget);
+
+      // Player artwork, metadata & secondary option controls
       expect(find.text('Lost in Dreams'), findsOneWidget);
       expect(find.text('The Mindight'), findsOneWidget);
-      expect(find.byIcon(Icons.shuffle_rounded), findsOneWidget);
-      expect(find.byIcon(Icons.skip_next_rounded), findsOneWidget);
+      expect(find.text('EQ'), findsOneWidget);
+      expect(find.text('Timer'), findsOneWidget);
+
+      // Open Equalizer sheet
+      await tester.tap(find.text('EQ'));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(VyroEqualizerSheet), findsOneWidget);
+      expect(find.text('Ecualizador DSP'), findsOneWidget);
+      expect(find.text('Bass Boost'), findsOneWidget);
+      expect(find.text('Refuerzo de graves (Bass Boost)'), findsOneWidget);
+
+      await tester.tap(find.text('Bass Boost'));
+      await tester.pumpAndSettle();
+      expect(playerCubit.state.equalizerEnabled, isTrue);
+      expect(playerCubit.state.equalizerPresetName, 'Bass Boost');
     });
 
     testWidgets('DownloadsTab & LibraryTab filter cleanly', (tester) async {

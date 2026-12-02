@@ -1,18 +1,28 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:typed_data';
+import 'package:flutter/services.dart';
 import '../../../../core/services/native_platform_service.dart';
 import '../models/recognized_track.dart';
 
+enum AudioCaptureSource {
+  microphone,
+  internalAudio,
+}
+
 abstract class AudioCaptureService {
   Stream<double> get amplitudeStream;
-  Future<void> startCapture({int sampleRate = 44100});
+  Future<bool> isInternalCaptureSupported();
+  Future<void> startCapture({
+    int sampleRate = 44100,
+    AudioCaptureSource source = AudioCaptureSource.microphone,
+  });
   Future<CapturedAudioClip> stopCapture();
   Future<void> cancelCapture();
   Future<void> dispose();
 }
 
-/// Captures 44.1 kHz mono 16-bit PCM via Android's native `AudioRecord`,
+/// Captures 44.1 kHz mono 16-bit PCM via Android's native `AudioRecord`
+/// (from either Microphone or internal device AudioPlaybackCapture on Android 10+),
 /// computes energy metrics to reject silent recordings, and always deletes
 /// the temporary cache file right after reading it.
 class NativeAndroidAudioCaptureService implements AudioCaptureService {
@@ -27,11 +37,19 @@ class NativeAndroidAudioCaptureService implements AudioCaptureService {
   Stream<double> get amplitudeStream => _amplitudeController.stream;
 
   @override
-  Future<void> startCapture({int sampleRate = 44100}) async {
+  Future<bool> isInternalCaptureSupported() {
+    return _native.isInternalAudioCaptureSupported();
+  }
+
+  @override
+  Future<void> startCapture({
+    int sampleRate = 44100,
+    AudioCaptureSource source = AudioCaptureSource.microphone,
+  }) async {
     if (!Platform.isAndroid) {
       throw const RecognitionException(
         RecognitionErrorType.unsupportedPlatform,
-        'El reconocimiento por micrófono requiere un dispositivo Android.',
+        'El reconocimiento de audio requiere un dispositivo Android.',
       );
     }
 
@@ -41,11 +59,33 @@ class NativeAndroidAudioCaptureService implements AudioCaptureService {
       }
     });
 
-    final started = await _native.startAudioCapture(sampleRate: sampleRate);
-    if (!started) {
-      throw const RecognitionException(
+    try {
+      final started = source == AudioCaptureSource.internalAudio
+          ? await _native.startInternalAudioCapture(sampleRate: sampleRate)
+          : await _native.startAudioCapture(sampleRate: sampleRate);
+
+      if (!started) {
+        throw const RecognitionException(
+          RecognitionErrorType.unknown,
+          'No se pudo iniciar la captura de audio.',
+        );
+      }
+    } on PlatformException catch (e) {
+      if (e.code == 'PERMISSION_DENIED') {
+        throw const RecognitionException(
+          RecognitionErrorType.permissionDenied,
+          'No se concedió permiso para capturar el audio del teléfono.',
+        );
+      }
+      if (e.code == 'UNSUPPORTED_ANDROID') {
+        throw const RecognitionException(
+          RecognitionErrorType.unsupportedPlatform,
+          'La captura de audio interno requiere Android 10 o superior.',
+        );
+      }
+      throw RecognitionException(
         RecognitionErrorType.unknown,
-        'No se pudo iniciar la grabación de audio.',
+        e.message ?? 'No se pudo iniciar la captura de audio.',
       );
     }
   }
@@ -100,7 +140,6 @@ class NativeAndroidAudioCaptureService implements AudioCaptureService {
         peakLevel: energy.peak,
       );
     } finally {
-      // Business rule: remove temporary audio immediately after reading.
       try {
         if (await tempFile.exists()) {
           await tempFile.delete();

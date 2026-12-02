@@ -158,6 +158,41 @@ class NotificationService {
     );
   }
 
+  /// Show high-priority notification when background/internal recognition finds a song
+  Future<void> showRecognitionResultNotification({
+    required String title,
+    required String artist,
+  }) async {
+    if (!_initialized) return;
+    final androidDetails = AndroidNotificationDetails(
+      AppConstants.completeChannelId,
+      AppConstants.completeChannelName,
+      channelDescription: AppConstants.completeChannelDesc,
+      importance: Importance.high,
+      priority: Priority.high,
+      ongoing: false,
+      autoCancel: true,
+    );
+
+    const darwinDetails = DarwinNotificationDetails(
+      presentAlert: true,
+      presentBadge: true,
+      presentSound: true,
+    );
+
+    final details = NotificationDetails(
+      android: androidDetails,
+      iOS: darwinDetails,
+    );
+
+    await _notificationsPlugin.show(
+      id: 41099,
+      title: 'Canción identificada',
+      body: '$title — $artist',
+      notificationDetails: details,
+    );
+  }
+
   Future<String?> getLaunchNotificationPayload() async {
     try {
       final details =

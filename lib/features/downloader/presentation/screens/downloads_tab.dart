@@ -403,7 +403,7 @@ class _FilterPill extends StatelessWidget {
         borderRadius: VyroDimensions.radiusFull,
         child: AnimatedContainer(
           duration: Duration(milliseconds: tokens.reduceAnimations ? 0 : 180),
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 9),
           decoration: BoxDecoration(
             color: active ? tokens.primary : tokens.surface,
             borderRadius: VyroDimensions.radiusFull,
@@ -412,13 +412,15 @@ class _FilterPill extends StatelessWidget {
             ),
           ),
           alignment: Alignment.center,
-          child: Text(
-            label,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: VyroTypography.label.copyWith(
-              fontSize: 12,
-              color: active ? tokens.onPrimary : tokens.textSecondary,
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              label,
+              maxLines: 1,
+              style: VyroTypography.label.copyWith(
+                fontSize: 12,
+                color: active ? tokens.onPrimary : tokens.textSecondary,
+              ),
             ),
           ),
         ),

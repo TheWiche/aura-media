@@ -7,10 +7,72 @@ import '../../data/datasources/vyro_audio_player_service.dart';
 import '../../data/models/vyro_audio_track.dart';
 import 'music_player_state.dart';
 
+/// Curated audiophile Equalizer presets normalized in decibels [-6 dB .. +6 dB]
+/// and scaled proportionally onto the Android device's actual Equalizer band count & range.
+class VyroEqPreset {
+  final String name;
+  final List<double> gainsDb; // 5 anchor bands: Sub/Bass, LowMid, Mid, UpperMid, Treble
+  final int recommendedBass;
+  final int recommendedVirtualizer;
+
+  const VyroEqPreset({
+    required this.name,
+    required this.gainsDb,
+    this.recommendedBass = 0,
+    this.recommendedVirtualizer = 0,
+  });
+}
+
+const List<VyroEqPreset> kVyroEqualizerPresets = [
+  VyroEqPreset(name: 'Plano', gainsDb: [0, 0, 0, 0, 0]),
+  VyroEqPreset(
+    name: 'Bass Boost',
+    gainsDb: [6.5, 4.0, 0.5, 0.0, 1.0],
+    recommendedBass: 550,
+  ),
+  VyroEqPreset(
+    name: 'Pop',
+    gainsDb: [-1.0, 2.5, 4.5, 3.0, -1.0],
+    recommendedVirtualizer: 200,
+  ),
+  VyroEqPreset(
+    name: 'Rock',
+    gainsDb: [4.5, 2.0, -1.5, 3.0, 5.0],
+    recommendedBass: 300,
+    recommendedVirtualizer: 250,
+  ),
+  VyroEqPreset(
+    name: 'Electrónica',
+    gainsDb: [5.5, 3.0, 0.0, 2.5, 5.0],
+    recommendedBass: 450,
+    recommendedVirtualizer: 400,
+  ),
+  VyroEqPreset(
+    name: 'Hip Hop',
+    gainsDb: [6.0, 4.5, 0.0, 1.5, 3.0],
+    recommendedBass: 600,
+  ),
+  VyroEqPreset(
+    name: 'Vocal',
+    gainsDb: [-2.0, 1.0, 5.0, 4.0, 1.5],
+  ),
+  VyroEqPreset(
+    name: 'Clásica',
+    gainsDb: [3.5, 1.5, 0.0, 2.5, 4.0],
+    recommendedVirtualizer: 350,
+  ),
+  VyroEqPreset(
+    name: 'Acústica',
+    gainsDb: [2.5, 2.0, 1.5, 3.0, 3.5],
+    recommendedVirtualizer: 180,
+  ),
+];
+
 class MusicPlayerCubit extends Cubit<MusicPlayerState> {
   final VyroAudioPlayerService _playerService;
   final Random _random = Random();
   StreamSubscription<NativePlayerStateEvent>? _stateSub;
+  Timer? _sleepTimer;
 
   MusicPlayerCubit({
     VyroAudioPlayerService? playerService,
@@ -19,9 +81,44 @@ class MusicPlayerCubit extends Cubit<MusicPlayerState> {
           MusicPlayerState(
             favoritePaths: SettingsService.instance.getFavoriteTrackPaths().toSet(),
             recentPaths: SettingsService.instance.getRecentTrackPaths(),
+            playbackSpeed: SettingsService.instance.getPlaybackSpeed(),
+            equalizerEnabled: SettingsService.instance.getEqualizerEnabled(),
+            equalizerPresetName: SettingsService.instance.getEqualizerPreset(),
+            eqBandLevelsMb: SettingsService.instance.getEqualizerBandsMb(),
+            bassBoostStrength: SettingsService.instance.getBassBoostStrength(),
+            virtualizerStrength:
+                SettingsService.instance.getVirtualizerStrength(),
+            loudnessGainMb: SettingsService.instance.getLoudnessGainMb(),
           ),
         ) {
     _stateSub = _playerService.stateStream.listen(_onNativeStateChanged);
+    unawaited(_syncPersistedAudioEffectsToEngine());
+  }
+
+  Future<void> _syncPersistedAudioEffectsToEngine() async {
+    try {
+      final info = await _playerService.getEqualizerInfo();
+      await _playerService.setEqualizerEnabled(state.equalizerEnabled);
+      if (state.eqBandLevelsMb.isNotEmpty) {
+        await _playerService.setAllEqualizerBands(state.eqBandLevelsMb);
+      }
+      await _playerService.setBassBoost(state.bassBoostStrength);
+      await _playerService.setVirtualizer(state.virtualizerStrength);
+      await _playerService.setLoudnessGain(state.loudnessGainMb);
+      await _playerService.setPlaybackSpeed(state.playbackSpeed);
+
+      if (isClosed) return;
+      emit(
+        state.copyWith(
+          eqMinLevelMb: info.minLevelMb,
+          eqMaxLevelMb: info.maxLevelMb,
+          eqCenterFreqsHz: info.centerFreqsHz,
+          eqBandLevelsMb: state.eqBandLevelsMb.length == info.centerFreqsHz.length
+              ? state.eqBandLevelsMb
+              : List<int>.filled(info.centerFreqsHz.length, 0),
+        ),
+      );
+    } catch (_) {}
   }
 
   void _onNativeStateChanged(NativePlayerStateEvent event) {
@@ -48,6 +145,17 @@ class MusicPlayerCubit extends Cubit<MusicPlayerState> {
 
   Future<void> _handleTrackCompleted() async {
     if (isClosed) return;
+    if (state.sleepAfterCurrentTrack) {
+      emit(
+        state.copyWith(
+          isPlaying: false,
+          position: Duration.zero,
+          sleepAfterCurrentTrack: false,
+        ),
+      );
+      return;
+    }
+
     if (state.repeatMode == VyroRepeatMode.one && state.currentTrack != null) {
       await _startTrackAt(state.currentIndex);
       return;
@@ -109,8 +217,9 @@ class MusicPlayerCubit extends Cubit<MusicPlayerState> {
   }) async {
     final targetQueue =
         (queue != null && queue.isNotEmpty) ? queue : state.libraryTracks;
-    final workingQueue =
-        targetQueue.any((t) => t.path == track.path) ? targetQueue : [track, ...targetQueue];
+    final workingQueue = targetQueue.any((t) => t.path == track.path)
+        ? targetQueue
+        : [track, ...targetQueue];
     final idx = workingQueue.indexWhere((t) => t.path == track.path);
     if (idx < 0) return;
 
@@ -139,6 +248,7 @@ class MusicPlayerCubit extends Cubit<MusicPlayerState> {
         ),
       );
       final nativeState = await _playerService.playFile(track.path);
+      final eqInfo = await _playerService.getEqualizerInfo();
       await SettingsService.instance.recordRecentTrackPath(track.path);
       if (isClosed) return;
 
@@ -151,6 +261,9 @@ class MusicPlayerCubit extends Cubit<MusicPlayerState> {
               ? nativeState.duration
               : track.duration,
           recentPaths: SettingsService.instance.getRecentTrackPaths(),
+          eqMinLevelMb: eqInfo.minLevelMb,
+          eqMaxLevelMb: eqInfo.maxLevelMb,
+          eqCenterFreqsHz: eqInfo.centerFreqsHz,
         ),
       );
     } catch (e) {
@@ -244,7 +357,215 @@ class MusicPlayerCubit extends Cubit<MusicPlayerState> {
     );
   }
 
+  // ── Playback Speed & Sleep Timer ────────────────────────────────────────────
+
+  Future<void> setPlaybackSpeed(double speed) async {
+    final clamped = speed.clamp(0.5, 2.0);
+    await _playerService.setPlaybackSpeed(clamped);
+    await SettingsService.instance.setPlaybackSpeed(clamped);
+    if (!isClosed) {
+      emit(state.copyWith(playbackSpeed: clamped));
+    }
+  }
+
+  void setSleepTimer(Duration? duration) {
+    _sleepTimer?.cancel();
+    _sleepTimer = null;
+
+    if (duration == null || duration.inSeconds <= 0) {
+      emit(
+        state.copyWith(
+          clearSleepTimer: true,
+          sleepAfterCurrentTrack: false,
+        ),
+      );
+      return;
+    }
+
+    emit(
+      state.copyWith(
+        sleepTimerRemainingSeconds: duration.inSeconds,
+        sleepAfterCurrentTrack: false,
+      ),
+    );
+
+    _sleepTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (isClosed) {
+        timer.cancel();
+        return;
+      }
+      final current = state.sleepTimerRemainingSeconds ?? 0;
+      if (current <= 1) {
+        timer.cancel();
+        _sleepTimer = null;
+        if (state.isPlaying) {
+          unawaited(togglePlayPause());
+        }
+        emit(state.copyWith(clearSleepTimer: true));
+      } else {
+        emit(state.copyWith(sleepTimerRemainingSeconds: current - 1));
+      }
+    });
+  }
+
+  void setSleepAfterCurrentTrack(bool enabled) {
+    if (enabled) {
+      _sleepTimer?.cancel();
+      _sleepTimer = null;
+    }
+    emit(
+      state.copyWith(
+        clearSleepTimer: enabled,
+        sleepAfterCurrentTrack: enabled,
+      ),
+    );
+  }
+
+  // ── Equalizer & Hardware AudioFX ────────────────────────────────────────────
+
+  Future<void> setEqualizerEnabled(bool enabled) async {
+    await _playerService.setEqualizerEnabled(enabled);
+    await SettingsService.instance.setEqualizerEnabled(enabled);
+    if (!isClosed) {
+      emit(state.copyWith(equalizerEnabled: enabled));
+    }
+  }
+
+  Future<void> applyEqualizerPreset(VyroEqPreset preset) async {
+    final bandsCount = state.eqCenterFreqsHz.length;
+    final mapped = List<int>.generate(bandsCount, (i) {
+      final srcIdx = bandsCount <= 1
+          ? 0
+          : ((i / (bandsCount - 1)) * (preset.gainsDb.length - 1)).round();
+      final db = preset.gainsDb[srcIdx];
+      return (db * 100).round().clamp(state.eqMinLevelMb, state.eqMaxLevelMb);
+    });
+
+    await _playerService.setEqualizerEnabled(true);
+    await _playerService.setAllEqualizerBands(mapped);
+    await _playerService.setBassBoost(preset.recommendedBass);
+    await _playerService.setVirtualizer(preset.recommendedVirtualizer);
+
+    await SettingsService.instance.setEqualizerEnabled(true);
+    await SettingsService.instance.setEqualizerPreset(preset.name);
+    await SettingsService.instance.setEqualizerBandsMb(mapped);
+    await SettingsService.instance.setBassBoostStrength(preset.recommendedBass);
+    await SettingsService.instance
+        .setVirtualizerStrength(preset.recommendedVirtualizer);
+
+    if (!isClosed) {
+      emit(
+        state.copyWith(
+          equalizerEnabled: true,
+          equalizerPresetName: preset.name,
+          eqBandLevelsMb: mapped,
+          bassBoostStrength: preset.recommendedBass,
+          virtualizerStrength: preset.recommendedVirtualizer,
+        ),
+      );
+    }
+  }
+
+  Future<void> setEqualizerBand(int index, int levelMb) async {
+    final clamped = levelMb.clamp(state.eqMinLevelMb, state.eqMaxLevelMb);
+    final updated = List<int>.from(state.eqBandLevelsMb);
+    if (index < 0 || index >= updated.length) return;
+    updated[index] = clamped;
+
+    await _playerService.setEqualizerEnabled(true);
+    await _playerService.setEqualizerBand(index, clamped);
+    await SettingsService.instance.setEqualizerEnabled(true);
+    await SettingsService.instance.setEqualizerPreset('Personalizado');
+    await SettingsService.instance.setEqualizerBandsMb(updated);
+
+    if (!isClosed) {
+      emit(
+        state.copyWith(
+          equalizerEnabled: true,
+          equalizerPresetName: 'Personalizado',
+          eqBandLevelsMb: updated,
+        ),
+      );
+    }
+  }
+
+  Future<void> setBassBoost(int strength) async {
+    final clamped = strength.clamp(0, 1000);
+    await _playerService.setEqualizerEnabled(true);
+    await _playerService.setBassBoost(clamped);
+    await SettingsService.instance.setEqualizerEnabled(true);
+    await SettingsService.instance.setBassBoostStrength(clamped);
+    if (!isClosed) {
+      emit(
+        state.copyWith(
+          equalizerEnabled: true,
+          bassBoostStrength: clamped,
+        ),
+      );
+    }
+  }
+
+  Future<void> setVirtualizer(int strength) async {
+    final clamped = strength.clamp(0, 1000);
+    await _playerService.setEqualizerEnabled(true);
+    await _playerService.setVirtualizer(clamped);
+    await SettingsService.instance.setEqualizerEnabled(true);
+    await SettingsService.instance.setVirtualizerStrength(clamped);
+    if (!isClosed) {
+      emit(
+        state.copyWith(
+          equalizerEnabled: true,
+          virtualizerStrength: clamped,
+        ),
+      );
+    }
+  }
+
+  Future<void> setLoudnessGain(int gainMb) async {
+    final clamped = gainMb.clamp(0, 1500);
+    await _playerService.setEqualizerEnabled(true);
+    await _playerService.setLoudnessGain(clamped);
+    await SettingsService.instance.setEqualizerEnabled(true);
+    await SettingsService.instance.setLoudnessGainMb(clamped);
+    if (!isClosed) {
+      emit(
+        state.copyWith(
+          equalizerEnabled: true,
+          loudnessGainMb: clamped,
+        ),
+      );
+    }
+  }
+
+  Future<void> resetEqualizer() async {
+    final flat = List<int>.filled(state.eqCenterFreqsHz.length, 0);
+    await _playerService.setAllEqualizerBands(flat);
+    await _playerService.setBassBoost(0);
+    await _playerService.setVirtualizer(0);
+    await _playerService.setLoudnessGain(0);
+
+    await SettingsService.instance.setEqualizerPreset('Plano');
+    await SettingsService.instance.setEqualizerBandsMb(flat);
+    await SettingsService.instance.setBassBoostStrength(0);
+    await SettingsService.instance.setVirtualizerStrength(0);
+    await SettingsService.instance.setLoudnessGainMb(0);
+
+    if (!isClosed) {
+      emit(
+        state.copyWith(
+          equalizerPresetName: 'Plano',
+          eqBandLevelsMb: flat,
+          bassBoostStrength: 0,
+          virtualizerStrength: 0,
+          loudnessGainMb: 0,
+        ),
+      );
+    }
+  }
+
   Future<void> stop() async {
+    _sleepTimer?.cancel();
+    _sleepTimer = null;
     await _playerService.stop();
     if (!isClosed) {
       emit(
@@ -252,6 +573,8 @@ class MusicPlayerCubit extends Cubit<MusicPlayerState> {
           isPlaying: false,
           position: Duration.zero,
           currentIndex: -1,
+          clearSleepTimer: true,
+          sleepAfterCurrentTrack: false,
         ),
       );
     }
@@ -259,6 +582,7 @@ class MusicPlayerCubit extends Cubit<MusicPlayerState> {
 
   @override
   Future<void> close() {
+    _sleepTimer?.cancel();
     _stateSub?.cancel();
     _playerService.dispose();
     return super.close();

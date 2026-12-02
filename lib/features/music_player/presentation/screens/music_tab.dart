@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:share_plus/share_plus.dart';
 import '../../../../core/theme/vyro_colors.dart';
 import '../../../../core/theme/vyro_dimensions.dart';
 import '../../../../core/theme/vyro_typography.dart';
@@ -12,6 +13,7 @@ import '../../../downloader/presentation/bloc/download_state.dart';
 import '../../data/models/vyro_audio_track.dart';
 import '../bloc/music_player_cubit.dart';
 import '../bloc/music_player_state.dart';
+import '../widgets/vyro_equalizer_sheet.dart';
 
 enum _MusicSubTab {
   player,
@@ -20,9 +22,9 @@ enum _MusicSubTab {
   recents,
 }
 
-/// VYRO Music Tab — follows the VYRO 3rd mockup with a focused player view
-/// (centered artwork, track metadata, Mint slider, 5 clean controls) plus
-/// Canciones, Favoritos, and Recientes views.
+/// VYRO Music Tab — clean Música header (with Equalizer + Refresh), unclipped
+/// 4-tab bar, and full-featured internal player (artwork, slider, speed,
+/// sleep timer, equalizer, queue, share, and track info).
 class MusicTab extends StatefulWidget {
   final VoidCallback onGoToDownloads;
   final VoidCallback onListenMusic;
@@ -61,6 +63,19 @@ class _MusicTabState extends State<MusicTab> {
         );
   }
 
+  void _openEqualizer(BuildContext context) {
+    final cubit = context.read<MusicPlayerCubit>();
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => BlocProvider.value(
+        value: cubit,
+        child: const VyroEqualizerSheet(),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final tokens = VyroThemeTokens.of(context);
@@ -82,59 +97,34 @@ class _MusicTabState extends State<MusicTab> {
 
           return Column(
             children: [
-              // Clean pill switcher
+              // Top header matching Descargas & Biblioteca
               Padding(
-                padding: const EdgeInsets.fromLTRB(20, 8, 20, 8),
+                padding: const EdgeInsets.fromLTRB(20, 12, 12, 10),
                 child: Row(
                   children: [
                     Expanded(
-                      child: SingleChildScrollView(
-                        scrollDirection: Axis.horizontal,
-                        child: Row(
-                          children: [
-                            _SubTabPill(
-                              label: 'Reproductor',
-                              active: _subTab == _MusicSubTab.player,
-                              tokens: tokens,
-                              onTap: () =>
-                                  setState(() => _subTab = _MusicSubTab.player),
-                            ),
-                            const SizedBox(width: 8),
-                            _SubTabPill(
-                              label:
-                                  'Canciones (${playerState.libraryTracks.length})',
-                              active: _subTab == _MusicSubTab.songs,
-                              tokens: tokens,
-                              onTap: () =>
-                                  setState(() => _subTab = _MusicSubTab.songs),
-                            ),
-                            const SizedBox(width: 8),
-                            _SubTabPill(
-                              label: 'Favoritos',
-                              active: _subTab == _MusicSubTab.favorites,
-                              tokens: tokens,
-                              onTap: () => setState(
-                                () => _subTab = _MusicSubTab.favorites,
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            _SubTabPill(
-                              label: 'Recientes',
-                              active: _subTab == _MusicSubTab.recents,
-                              tokens: tokens,
-                              onTap: () => setState(
-                                () => _subTab = _MusicSubTab.recents,
-                              ),
-                            ),
-                          ],
+                      child: Text(
+                        'Música',
+                        style: VyroTypography.headingLarge.copyWith(
+                          color: tokens.textPrimary,
                         ),
                       ),
                     ),
-                    const SizedBox(width: 8),
                     IconButton(
-                      onPressed: playerState.isScanning ? null : _refreshLibrary,
+                      onPressed: () => _openEqualizer(context),
+                      tooltip: 'Ecualizador',
+                      icon: Icon(
+                        Icons.equalizer_rounded,
+                        color: playerState.equalizerEnabled
+                            ? tokens.primary
+                            : tokens.textSecondary,
+                        size: 22,
+                      ),
+                    ),
+                    IconButton(
+                      onPressed:
+                          playerState.isScanning ? null : _refreshLibrary,
                       tooltip: 'Actualizar biblioteca',
-                      visualDensity: VisualDensity.compact,
                       icon: playerState.isScanning
                           ? SizedBox(
                               width: 18,
@@ -147,8 +137,48 @@ class _MusicTabState extends State<MusicTab> {
                           : Icon(
                               Icons.refresh_rounded,
                               color: tokens.textSecondary,
-                              size: 20,
+                              size: 21,
                             ),
+                    ),
+                  ],
+                ),
+              ),
+
+              // Unclipped 4-tab pill bar (equal widths with FittedBox)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 0, 20, 10),
+                child: Row(
+                  children: [
+                    _SubTabPill(
+                      label: 'Reproductor',
+                      active: _subTab == _MusicSubTab.player,
+                      tokens: tokens,
+                      onTap: () =>
+                          setState(() => _subTab = _MusicSubTab.player),
+                    ),
+                    const SizedBox(width: 6),
+                    _SubTabPill(
+                      label: 'Canciones (${playerState.libraryTracks.length})',
+                      active: _subTab == _MusicSubTab.songs,
+                      tokens: tokens,
+                      onTap: () =>
+                          setState(() => _subTab = _MusicSubTab.songs),
+                    ),
+                    const SizedBox(width: 6),
+                    _SubTabPill(
+                      label: 'Favoritos',
+                      active: _subTab == _MusicSubTab.favorites,
+                      tokens: tokens,
+                      onTap: () =>
+                          setState(() => _subTab = _MusicSubTab.favorites),
+                    ),
+                    const SizedBox(width: 6),
+                    _SubTabPill(
+                      label: 'Recientes',
+                      active: _subTab == _MusicSubTab.recents,
+                      tokens: tokens,
+                      onTap: () =>
+                          setState(() => _subTab = _MusicSubTab.recents),
                     ),
                   ],
                 ),
@@ -208,54 +238,32 @@ class _MusicTabState extends State<MusicTab> {
     final totalMs = state.duration.inMilliseconds > 0
         ? state.duration.inMilliseconds.toDouble()
         : 1.0;
-    final sliderValueMs = (_scrubValueMs ?? state.position.inMilliseconds.toDouble())
-        .clamp(0.0, totalMs);
+    final sliderValueMs =
+        (_scrubValueMs ?? state.position.inMilliseconds.toDouble())
+            .clamp(0.0, totalMs);
+
+    final speedLabel = state.playbackSpeed == state.playbackSpeed.roundToDouble()
+        ? '${state.playbackSpeed.toStringAsFixed(0)}.0x'
+        : '${state.playbackSpeed}x';
+
+    final sleepLabel = state.sleepAfterCurrentTrack
+        ? 'Fin pista'
+        : (state.sleepTimerRemainingSeconds != null
+            ? Formatters.formatDuration(
+                Duration(seconds: state.sleepTimerRemainingSeconds!),
+              )
+            : 'Timer');
 
     return LayoutBuilder(
       builder: (context, constraints) {
         final artworkSize =
-            (constraints.maxWidth - 72).clamp(180.0, 290.0);
+            (constraints.maxWidth - 88).clamp(170.0, 265.0);
 
         return SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(24, 10, 24, 24),
+          padding: const EdgeInsets.fromLTRB(24, 6, 24, 24),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
-              // Top bar (back to songs list + queue sheet)
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  IconButton(
-                    onPressed: () =>
-                        setState(() => _subTab = _MusicSubTab.songs),
-                    tooltip: 'Ver canciones',
-                    icon: Icon(
-                      Icons.keyboard_arrow_down_rounded,
-                      color: tokens.textSecondary,
-                      size: 28,
-                    ),
-                  ),
-                  Text(
-                    'REPRODUCIENDO',
-                    style: VyroTypography.bodySmall.copyWith(
-                      color: tokens.textSecondary,
-                      letterSpacing: 1.3,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  IconButton(
-                    onPressed: () => _showQueueSheet(context, tokens, state),
-                    tooltip: 'Cola de reproducción',
-                    icon: Icon(
-                      Icons.queue_music_rounded,
-                      color: tokens.textSecondary,
-                      size: 22,
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 14),
-
               // Protagonist Album Artwork
               Container(
                 width: artworkSize,
@@ -268,7 +276,7 @@ class _MusicTabState extends State<MusicTab> {
                 clipBehavior: Clip.antiAlias,
                 child: _buildArtwork(track, tokens, iconSize: 64),
               ),
-              const SizedBox(height: 24),
+              const SizedBox(height: 20),
 
               // Title, Artist & Favorite Heart
               Row(
@@ -314,7 +322,7 @@ class _MusicTabState extends State<MusicTab> {
                   ),
                 ],
               ),
-              const SizedBox(height: 16),
+              const SizedBox(height: 14),
 
               // Mint Progress Slider + Timestamps
               SliderTheme(
@@ -365,9 +373,9 @@ class _MusicTabState extends State<MusicTab> {
                   ],
                 ),
               ),
-              const SizedBox(height: 18),
+              const SizedBox(height: 14),
 
-              // 5 Controls matching VYRO Player Mockup
+              // Main Transport Controls
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
@@ -438,6 +446,57 @@ class _MusicTabState extends State<MusicTab> {
                   ),
                 ],
               ),
+              const SizedBox(height: 18),
+
+              // Secondary Pro Options Row (Speed, Sleep Timer, EQ, Queue, Info/Share)
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                decoration: BoxDecoration(
+                  color: tokens.surface,
+                  borderRadius: VyroDimensions.radiusLarge,
+                  border: Border.all(color: tokens.border),
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceAround,
+                  children: [
+                    _PlayerOptionButton(
+                      icon: Icons.speed_rounded,
+                      label: speedLabel,
+                      active: (state.playbackSpeed - 1.0).abs() > 0.01,
+                      tokens: tokens,
+                      onTap: () => _showSpeedSheet(context, tokens, state),
+                    ),
+                    _PlayerOptionButton(
+                      icon: Icons.bedtime_outlined,
+                      label: sleepLabel,
+                      active: state.hasSleepTimerActive,
+                      tokens: tokens,
+                      onTap: () => _showSleepTimerSheet(context, tokens, state),
+                    ),
+                    _PlayerOptionButton(
+                      icon: Icons.equalizer_rounded,
+                      label: 'EQ',
+                      active: state.equalizerEnabled,
+                      tokens: tokens,
+                      onTap: () => _openEqualizer(context),
+                    ),
+                    _PlayerOptionButton(
+                      icon: Icons.queue_music_rounded,
+                      label: 'Cola',
+                      active: false,
+                      tokens: tokens,
+                      onTap: () => _showQueueSheet(context, tokens, state),
+                    ),
+                    _PlayerOptionButton(
+                      icon: Icons.more_horiz_rounded,
+                      label: 'Más',
+                      active: false,
+                      tokens: tokens,
+                      onTap: () => _showTrackOptionsSheet(context, tokens, track),
+                    ),
+                  ],
+                ),
+              ),
             ],
           ),
         );
@@ -453,12 +512,12 @@ class _MusicTabState extends State<MusicTab> {
     if (state.libraryTracks.isNotEmpty) {
       final first = state.libraryTracks.first;
       return SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(24, 16, 24, 24),
+        padding: const EdgeInsets.fromLTRB(24, 10, 24, 24),
         child: Column(
           children: [
             Container(
-              width: 190,
-              height: 190,
+              width: 185,
+              height: 185,
               decoration: BoxDecoration(
                 color: tokens.surface,
                 borderRadius: VyroDimensions.radiusExtraLarge,
@@ -467,7 +526,7 @@ class _MusicTabState extends State<MusicTab> {
               clipBehavior: Clip.antiAlias,
               child: _buildArtwork(first, tokens, iconSize: 54),
             ),
-            const SizedBox(height: 20),
+            const SizedBox(height: 18),
             Text(
               'Listo para reproducir',
               style: VyroTypography.headingSmall.copyWith(
@@ -481,14 +540,44 @@ class _MusicTabState extends State<MusicTab> {
                 color: tokens.textSecondary,
               ),
             ),
-            const SizedBox(height: 20),
-            VyroButton(
-              label: 'Reproducir todo',
-              icon: Icons.play_arrow_rounded,
-              onPressed: () => context.read<MusicPlayerCubit>().playTrack(
-                    first,
-                    queue: state.libraryTracks,
+            const SizedBox(height: 18),
+            Row(
+              children: [
+                Expanded(
+                  child: VyroButton(
+                    label: 'Reproducir todo',
+                    icon: Icons.play_arrow_rounded,
+                    onPressed: () => context.read<MusicPlayerCubit>().playTrack(
+                          first,
+                          queue: state.libraryTracks,
+                        ),
                   ),
+                ),
+                const SizedBox(width: 10),
+                SizedBox(
+                  height: VyroDimensions.buttonHeight,
+                  width: 54,
+                  child: Tooltip(
+                    message: 'Ecualizador',
+                    child: OutlinedButton(
+                      style: OutlinedButton.styleFrom(
+                        padding: EdgeInsets.zero,
+                        side: BorderSide(color: tokens.border),
+                        shape: const RoundedRectangleBorder(
+                          borderRadius: VyroDimensions.radiusMedium,
+                        ),
+                      ),
+                      onPressed: () => _openEqualizer(context),
+                      child: Icon(
+                        Icons.equalizer_rounded,
+                        color: state.equalizerEnabled
+                            ? tokens.primary
+                            : tokens.textPrimary,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
             ),
             const SizedBox(height: 20),
             Align(
@@ -501,22 +590,23 @@ class _MusicTabState extends State<MusicTab> {
               ),
             ),
             const SizedBox(height: 8),
-            ...state.libraryTracks.take(5).map(
-                  (track) => _TrackRow(
-                    track: track,
-                    isActive: false,
-                    isPlaying: false,
-                    isFavorite: state.favoritePaths.contains(track.path),
-                    tokens: tokens,
-                    onTap: () => context.read<MusicPlayerCubit>().playTrack(
-                          track,
-                          queue: state.libraryTracks,
-                        ),
-                    onFavoriteToggle: () => context
-                        .read<MusicPlayerCubit>()
-                        .toggleFavorite(track.path),
-                  ),
-                ),
+            for (final track in state.libraryTracks.take(5)) ...[
+              _TrackRow(
+                track: track,
+                isActive: false,
+                isPlaying: false,
+                isFavorite: state.favoritePaths.contains(track.path),
+                tokens: tokens,
+                onTap: () => context.read<MusicPlayerCubit>().playTrack(
+                      track,
+                      queue: state.libraryTracks,
+                    ),
+                onFavoriteToggle: () => context
+                    .read<MusicPlayerCubit>()
+                    .toggleFavorite(track.path),
+              ),
+              const SizedBox(height: 8),
+            ],
           ],
         ),
       );
@@ -671,12 +761,225 @@ class _MusicTabState extends State<MusicTab> {
     );
   }
 
+  void _showSpeedSheet(
+    BuildContext context,
+    VyroThemeTokens tokens,
+    MusicPlayerState state,
+  ) {
+    final speeds = [0.75, 0.9, 1.0, 1.15, 1.25, 1.5, 2.0];
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: tokens.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (ctx) {
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Velocidad de reproducción',
+                  style: VyroTypography.headingSmall.copyWith(
+                    color: tokens.textPrimary,
+                  ),
+                ),
+                const SizedBox(height: 14),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: speeds.map((s) {
+                    final active = (state.playbackSpeed - s).abs() < 0.02;
+                    return ChoiceChip(
+                      label: Text('${s}x'),
+                      selected: active,
+                      selectedColor: tokens.primary,
+                      labelStyle: VyroTypography.label.copyWith(
+                        color: active ? tokens.onPrimary : tokens.textPrimary,
+                      ),
+                      onSelected: (_) {
+                        Navigator.of(ctx).pop();
+                        context.read<MusicPlayerCubit>().setPlaybackSpeed(s);
+                      },
+                    );
+                  }).toList(),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  void _showSleepTimerSheet(
+    BuildContext context,
+    VyroThemeTokens tokens,
+    MusicPlayerState state,
+  ) {
+    final cubit = context.read<MusicPlayerCubit>();
+    final durations = [10, 20, 30, 45, 60];
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: tokens.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (ctx) {
+        return SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 16, 20, 8),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(
+                      'Temporizador de apagado',
+                      style: VyroTypography.headingSmall.copyWith(
+                        color: tokens.textPrimary,
+                      ),
+                    ),
+                    if (state.hasSleepTimerActive)
+                      TextButton(
+                        onPressed: () {
+                          cubit.setSleepTimer(null);
+                          Navigator.of(ctx).pop();
+                        },
+                        child: Text(
+                          'Desactivar',
+                          style: TextStyle(color: tokens.error),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              ListTile(
+                leading: Icon(Icons.music_off_outlined, color: tokens.primary),
+                title: Text(
+                  'Al terminar la canción actual',
+                  style: VyroTypography.bodyMedium.copyWith(
+                    color: tokens.textPrimary,
+                  ),
+                ),
+                trailing: state.sleepAfterCurrentTrack
+                    ? Icon(Icons.check_rounded, color: tokens.primary)
+                    : null,
+                onTap: () {
+                  cubit.setSleepAfterCurrentTrack(!state.sleepAfterCurrentTrack);
+                  Navigator.of(ctx).pop();
+                },
+              ),
+              for (final mins in durations)
+                ListTile(
+                  leading: Icon(
+                    Icons.timer_outlined,
+                    color: tokens.textSecondary,
+                  ),
+                  title: Text(
+                    '$mins minutos',
+                    style: VyroTypography.bodyMedium.copyWith(
+                      color: tokens.textPrimary,
+                    ),
+                  ),
+                  onTap: () {
+                    cubit.setSleepTimer(Duration(minutes: mins));
+                    Navigator.of(ctx).pop();
+                  },
+                ),
+              const SizedBox(height: 8),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  void _showTrackOptionsSheet(
+    BuildContext context,
+    VyroThemeTokens tokens,
+    VyroAudioTrack track,
+  ) {
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: tokens.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (ctx) {
+        final ext = track.path.contains('.')
+            ? track.path.split('.').last.toUpperCase()
+            : 'AUDIO';
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  track.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: VyroTypography.headingSmall.copyWith(
+                    color: tokens.textPrimary,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  '${track.displayArtist} · $ext · ${Formatters.formatBytes(track.sizeBytes)}',
+                  style: VyroTypography.bodySmall.copyWith(
+                    color: tokens.textSecondary,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  track.path,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: VyroTypography.metricSmall.copyWith(
+                    fontSize: 11,
+                    color: tokens.textSecondary,
+                  ),
+                ),
+                const SizedBox(height: 16),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(Icons.share_outlined, color: tokens.primary),
+                  title: Text(
+                    'Compartir archivo de audio',
+                    style: VyroTypography.label.copyWith(
+                      color: tokens.textPrimary,
+                    ),
+                  ),
+                  onTap: () async {
+                    Navigator.of(ctx).pop();
+                    await SharePlus.instance.share(
+                      ShareParams(
+                        files: [XFile(track.path)],
+                        title: track.title,
+                      ),
+                    );
+                  },
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   void _showQueueSheet(
     BuildContext context,
     VyroThemeTokens tokens,
     MusicPlayerState state,
   ) {
-    showModalBottomSheet(
+    showModalBottomSheet<void>(
       context: context,
       backgroundColor: tokens.surface,
       shape: const RoundedRectangleBorder(
@@ -700,7 +1003,10 @@ class _MusicTabState extends State<MusicTab> {
                     ),
                     IconButton(
                       onPressed: () => Navigator.of(ctx).pop(),
-                      icon: Icon(Icons.close_rounded, color: tokens.textSecondary),
+                      icon: Icon(
+                        Icons.close_rounded,
+                        color: tokens.textSecondary,
+                      ),
                     ),
                   ],
                 ),
@@ -791,25 +1097,75 @@ class _SubTabPill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: VyroDimensions.radiusFull,
-      child: AnimatedContainer(
-        duration: Duration(milliseconds: tokens.reduceAnimations ? 0 : 180),
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-        decoration: BoxDecoration(
-          color: active ? tokens.primary : tokens.surface,
-          borderRadius: VyroDimensions.radiusFull,
-          border: Border.all(
-            color: active ? tokens.primary : tokens.border,
+    return Expanded(
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: VyroDimensions.radiusFull,
+        child: AnimatedContainer(
+          duration: Duration(milliseconds: tokens.reduceAnimations ? 0 : 180),
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+          decoration: BoxDecoration(
+            color: active ? tokens.primary : tokens.surface,
+            borderRadius: VyroDimensions.radiusFull,
+            border: Border.all(
+              color: active ? tokens.primary : tokens.border,
+            ),
+          ),
+          alignment: Alignment.center,
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              label,
+              maxLines: 1,
+              style: VyroTypography.label.copyWith(
+                fontSize: 12,
+                color: active ? tokens.onPrimary : tokens.textSecondary,
+              ),
+            ),
           ),
         ),
-        child: Text(
-          label,
-          style: VyroTypography.label.copyWith(
-            fontSize: 12,
-            color: active ? tokens.onPrimary : tokens.textSecondary,
-          ),
+      ),
+    );
+  }
+}
+
+class _PlayerOptionButton extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final bool active;
+  final VyroThemeTokens tokens;
+  final VoidCallback onTap;
+
+  const _PlayerOptionButton({
+    required this.icon,
+    required this.label,
+    required this.active,
+    required this.tokens,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final color = active ? tokens.primary : tokens.textSecondary;
+    return InkWell(
+      onTap: onTap,
+      borderRadius: VyroDimensions.radiusMedium,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 19, color: color),
+            const SizedBox(height: 3),
+            Text(
+              label,
+              style: VyroTypography.bodySmall.copyWith(
+                fontSize: 10,
+                fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+                color: color,
+              ),
+            ),
+          ],
         ),
       ),
     );

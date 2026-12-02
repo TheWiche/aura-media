@@ -225,34 +225,6 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
                 ),
               IconButton(
                 icon: Icon(
-                  Icons.content_paste_go_rounded,
-                  color: tokens.textSecondary,
-                  size: 20,
-                ),
-                tooltip: 'Analizar enlace copiado',
-                onPressed: () {
-                  if (_currentIndex != 0) _onTabSelected(0);
-                  WidgetsBinding.instance.addPostFrameCallback((_) {
-                    _homeTabKey.currentState?.pasteAndAnalyzeFromClipboard();
-                  });
-                },
-              ),
-              IconButton(
-                icon: Icon(
-                  Icons.mic_none_rounded,
-                  color: tokens.primary,
-                  size: 22,
-                ),
-                tooltip: 'Identificar canción',
-                onPressed: () {
-                  if (_currentIndex != 0) _onTabSelected(0);
-                  WidgetsBinding.instance.addPostFrameCallback((_) {
-                    _homeTabKey.currentState?.openMusicRecognition();
-                  });
-                },
-              ),
-              IconButton(
-                icon: Icon(
                   Icons.settings_outlined,
                   color: tokens.textSecondary,
                   size: 21,

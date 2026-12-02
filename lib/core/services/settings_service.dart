@@ -595,4 +595,78 @@ class SettingsService {
     await _prefs!.setStringList(AppConstants.prefRecentTrackPaths, current);
     _notifyChanged();
   }
+
+  // ─── Equalizer & Audio Effects ─────────────────────────────────────────────
+
+  bool getEqualizerEnabled() =>
+      _pOrNull?.getBool(AppConstants.prefEqEnabled) ?? false;
+
+  Future<void> setEqualizerEnabled(bool value) async {
+    await initialize();
+    await _prefs!.setBool(AppConstants.prefEqEnabled, value);
+    _notifyChanged();
+  }
+
+  String getEqualizerPreset() =>
+      _pOrNull?.getString(AppConstants.prefEqPreset) ?? 'Plano';
+
+  Future<void> setEqualizerPreset(String name) async {
+    await initialize();
+    await _prefs!.setString(AppConstants.prefEqPreset, name);
+    _notifyChanged();
+  }
+
+  List<int> getEqualizerBandsMb() {
+    final raw = _pOrNull?.getStringList(AppConstants.prefEqBands);
+    if (raw == null || raw.isEmpty) return const [0, 0, 0, 0, 0];
+    final parsed = raw.map((e) => int.tryParse(e) ?? 0).toList();
+    return parsed.isEmpty ? const [0, 0, 0, 0, 0] : parsed;
+  }
+
+  Future<void> setEqualizerBandsMb(List<int> bandsMb) async {
+    await initialize();
+    await _prefs!.setStringList(
+      AppConstants.prefEqBands,
+      bandsMb.map((e) => e.toString()).toList(),
+    );
+    _notifyChanged();
+  }
+
+  int getBassBoostStrength() =>
+      (_pOrNull?.getInt(AppConstants.prefEqBassBoost) ?? 0).clamp(0, 1000);
+
+  Future<void> setBassBoostStrength(int strength) async {
+    await initialize();
+    await _prefs!.setInt(AppConstants.prefEqBassBoost, strength.clamp(0, 1000));
+    _notifyChanged();
+  }
+
+  int getVirtualizerStrength() =>
+      (_pOrNull?.getInt(AppConstants.prefEqVirtualizer) ?? 0).clamp(0, 1000);
+
+  Future<void> setVirtualizerStrength(int strength) async {
+    await initialize();
+    await _prefs!
+        .setInt(AppConstants.prefEqVirtualizer, strength.clamp(0, 1000));
+    _notifyChanged();
+  }
+
+  int getLoudnessGainMb() =>
+      (_pOrNull?.getInt(AppConstants.prefEqLoudness) ?? 0).clamp(0, 1500);
+
+  Future<void> setLoudnessGainMb(int gainMb) async {
+    await initialize();
+    await _prefs!.setInt(AppConstants.prefEqLoudness, gainMb.clamp(0, 1500));
+    _notifyChanged();
+  }
+
+  double getPlaybackSpeed() =>
+      (_pOrNull?.getDouble(AppConstants.prefPlaybackSpeed) ?? 1.0)
+          .clamp(0.5, 2.0);
+
+  Future<void> setPlaybackSpeed(double speed) async {
+    await initialize();
+    await _prefs!.setDouble(AppConstants.prefPlaybackSpeed, speed.clamp(0.5, 2.0));
+    _notifyChanged();
+  }
 }
