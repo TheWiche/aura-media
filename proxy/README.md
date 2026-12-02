@@ -3,8 +3,8 @@
 Este proxy mantiene tu `X-RapidAPI-Key` fuera del APK para que cualquier usuario pueda instalar **VYRO** y usar **Escuchar ahora** sin configurar nada.
 
 ## Cómo funciona
-1. **Motor principal:** `shazam-api-free.p.rapidapi.com/shazam/recognize/` (**100 peticiones/día** gratis).
-2. **Respaldo automático:** si el principal alcanza su límite diario (`429`) o falla (`5xx` / `403`), reenvía automáticamente el audio (extrayendo PCM 44.1 kHz) a `shazam.p.rapidapi.com/songs/v2/detect` (APIDojo, **500 peticiones/mes** gratis).
+1. **Motor principal:** `shazam.p.rapidapi.com/songs/v2/detect` (APIDojo · Shazam, extrayendo PCM 44.1 kHz).
+2. **Respaldo automático:** si el principal alcanza su límite (`429`), falla (`401`/`403`/`5xx`) o no encuentra coincidencia, reenvía automáticamente el clip WAV a `shazam-api-free.p.rapidapi.com/shazam/recognize/`.
 
 ---
 

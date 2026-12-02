@@ -57,8 +57,8 @@ enum DuplicateFilePolicy {
 }
 
 enum ShazamApiProvider {
-  rapidApiShazamFree,
   rapidApiShazam,
+  rapidApiShazamFree,
   rapidApiShazamCore,
   customProxy,
 }

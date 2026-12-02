@@ -1,22 +1,21 @@
 /**
  * VYRO Music Recognition Proxy — Cloudflare Worker
  *
- * Keeps your RapidAPI key completely off the Android APK.
- * Primary:  shazam-api-free.p.rapidapi.com/shazam/recognize/ (100/day free)
- * Fallback: shazam.p.rapidapi.com/songs/v2/detect (500/month free, APIDojo)
+ * Keeps your RapidAPI keys completely off the Android APK.
+ * Primary:  shazam.p.rapidapi.com/songs/v2/detect (APIDojo · Shazam)
+ * Fallback: shazam-api-free.p.rapidapi.com/shazam/recognize/ (Shazam API Free)
  *
- * Required Cloudflare Worker secret (Variables & Secrets -> Secret):
- *   RAPIDAPI_KEY = <your RapidAPI key>
- * Optional secret (only if APIDojo uses a different RapidAPI account/app):
- *   APIDOJO_RAPIDAPI_KEY = <your secondary RapidAPI key>
+ * Cloudflare Worker secrets (Variables & Secrets -> Secret):
+ *   APIDOJO_RAPIDAPI_KEY = <your RapidAPI key for apidojo/shazam>
+ *   RAPIDAPI_KEY         = <your RapidAPI key (also used as fallback / if single account)>
  */
-
-const SHAZAM_FREE_URL = 'https://shazam-api-free.p.rapidapi.com/shazam/recognize/';
-const SHAZAM_FREE_HOST = 'shazam-api-free.p.rapidapi.com';
 
 const APIDOJO_URL =
   'https://shazam.p.rapidapi.com/songs/v2/detect?timezone=America/New_York&locale=es-ES';
 const APIDOJO_HOST = 'shazam.p.rapidapi.com';
+
+const SHAZAM_FREE_URL = 'https://shazam-api-free.p.rapidapi.com/shazam/recognize/';
+const SHAZAM_FREE_HOST = 'shazam-api-free.p.rapidapi.com';
 
 export default {
   async fetch(request, env) {
@@ -28,11 +27,14 @@ export default {
       return jsonResponse({ error: 'Method not allowed' }, 405);
     }
 
-    const primaryKey = (env.RAPIDAPI_KEY || '').trim();
-    const fallbackKey = (env.APIDOJO_RAPIDAPI_KEY || primaryKey).trim();
+    const apidojoKey = (env.APIDOJO_RAPIDAPI_KEY || env.RAPIDAPI_KEY || '').trim();
+    const shazamFreeKey = (env.RAPIDAPI_KEY || env.APIDOJO_RAPIDAPI_KEY || '').trim();
 
-    if (!primaryKey) {
-      return jsonResponse({ error: 'RAPIDAPI_KEY secret is not configured' }, 500);
+    if (!apidojoKey && !shazamFreeKey) {
+      return jsonResponse(
+        { error: 'APIDOJO_RAPIDAPI_KEY or RAPIDAPI_KEY secret is not configured' },
+        500
+      );
     }
 
     let formData;
@@ -49,56 +51,59 @@ export default {
 
     const wavBuffer = await audioFile.arrayBuffer();
 
-    // 1. Primary: Shazam API Free (100/day, multipart upload_file)
-    try {
-      const upstreamForm = new FormData();
-      upstreamForm.append(
-        'upload_file',
-        new Blob([wavBuffer], { type: 'audio/wav' }),
-        'clip.wav'
-      );
+    // 1. Primary: Shazam (APIDojo — raw 44.1 kHz mono 16-bit PCM base64)
+    let primaryRes = null;
+    let primaryBody = '';
 
-      const primaryRes = await fetch(SHAZAM_FREE_URL, {
-        method: 'POST',
-        headers: {
-          'x-rapidapi-key': primaryKey,
-          'x-rapidapi-host': SHAZAM_FREE_HOST,
-        },
-        body: upstreamForm,
-      });
-
-      const primaryBody = await primaryRes.text();
-
-      // If primary succeeded (or had a clean no-match 200), return immediately.
-      if (primaryRes.ok) {
-        return rawJsonResponse(primaryBody, primaryRes.status);
+    if (apidojoKey) {
+      try {
+        primaryRes = await callApiDojo(wavBuffer, apidojoKey);
+        if (primaryRes) {
+          primaryBody = await primaryRes.text();
+          if (primaryRes.ok && hasTrackMatch(primaryBody)) {
+            return rawJsonResponse(primaryBody, primaryRes.status);
+          }
+        }
+      } catch {
+        primaryRes = null;
       }
+    }
 
-      // Fall back to APIDojo on quota limit (429), auth/subscription mismatch (403), or 5xx.
-      if (
-        fallbackKey &&
-        (primaryRes.status === 429 || primaryRes.status === 403 || primaryRes.status >= 500)
-      ) {
-        const fallbackRes = await callApiDojoFallback(wavBuffer, fallbackKey);
-        if (fallbackRes) return fallbackRes;
-      }
+    // 2. Fallback: Shazam API Free (multipart upload_file WAV)
+    // Triggered if APIDojo errored (429/403/401/5xx/network) OR returned no track match.
+    const shouldTryFallback =
+      Boolean(shazamFreeKey) &&
+      (!primaryRes ||
+        !primaryRes.ok ||
+        primaryRes.status === 429 ||
+        primaryRes.status === 403 ||
+        primaryRes.status === 401 ||
+        primaryRes.status >= 500 ||
+        !hasTrackMatch(primaryBody));
 
-      return rawJsonResponse(primaryBody, primaryRes.status);
-    } catch (err) {
-      if (fallbackKey) {
-        try {
-          const fallbackRes = await callApiDojoFallback(wavBuffer, fallbackKey);
-          if (fallbackRes) return fallbackRes;
-        } catch {
-          // Fall through to error response
+    if (shouldTryFallback) {
+      try {
+        const fallbackRes = await callShazamFreeFallback(wavBuffer, shazamFreeKey);
+        const fallbackBody = await fallbackRes.text();
+        if (fallbackRes.ok || !primaryRes) {
+          return rawJsonResponse(fallbackBody, fallbackRes.status);
+        }
+      } catch (err) {
+        if (!primaryRes) {
+          return jsonResponse({ error: `Proxy upstream error: ${String(err)}` }, 502);
         }
       }
-      return jsonResponse({ error: `Proxy upstream error: ${String(err)}` }, 502);
     }
+
+    if (primaryRes) {
+      return rawJsonResponse(primaryBody, primaryRes.status);
+    }
+
+    return jsonResponse({ error: 'All upstream recognition providers failed' }, 502);
   },
 };
 
-async function callApiDojoFallback(wavBuffer, apiKey) {
+async function callApiDojo(wavBuffer, apiKey) {
   const wavBytes = new Uint8Array(wavBuffer);
   // Strip 44-byte RIFF/WAVE header if present to obtain raw 44.1 kHz mono 16-bit PCM.
   const hasRiffHeader =
@@ -117,7 +122,7 @@ async function callApiDojoFallback(wavBuffer, apiKey) {
   }
 
   const base64Pcm = uint8ToBase64(pcmSlice);
-  const res = await fetch(APIDOJO_URL, {
+  return fetch(APIDOJO_URL, {
     method: 'POST',
     headers: {
       'content-type': 'text/plain',
@@ -126,9 +131,56 @@ async function callApiDojoFallback(wavBuffer, apiKey) {
     },
     body: base64Pcm,
   });
+}
 
-  const body = await res.text();
-  return rawJsonResponse(body, res.status);
+async function callShazamFreeFallback(wavBuffer, apiKey) {
+  const upstreamForm = new FormData();
+  upstreamForm.append(
+    'upload_file',
+    new Blob([wavBuffer], { type: 'audio/wav' }),
+    'clip.wav'
+  );
+
+  return fetch(SHAZAM_FREE_URL, {
+    method: 'POST',
+    headers: {
+      'x-rapidapi-key': apiKey,
+      'x-rapidapi-host': SHAZAM_FREE_HOST,
+    },
+    body: upstreamForm,
+  });
+}
+
+function hasTrackMatch(bodyText) {
+  if (!bodyText || !bodyText.trim()) return false;
+  try {
+    const data = JSON.parse(bodyText);
+    if (!data || typeof data !== 'object') return false;
+    if (data.track && typeof data.track === 'object' && data.track.title) return true;
+    if (data.result && typeof data.result === 'object') {
+      if (data.result.track && data.result.track.title) return true;
+      if (data.result.title) return true;
+    }
+    if (data.data && typeof data.data === 'object') {
+      if (data.data.track && data.data.track.title) return true;
+      if (data.data.title) return true;
+    }
+    if (Array.isArray(data.matches) && data.matches.length > 0) {
+      const m = data.matches[0];
+      if (m && typeof m === 'object' && ((m.track && m.track.title) || m.title)) {
+        return true;
+      }
+    }
+    if (Array.isArray(data.results) && data.results.length > 0) {
+      const r = data.results[0];
+      if (r && typeof r === 'object' && ((r.track && r.track.title) || r.title)) {
+        return true;
+      }
+    }
+    return false;
+  } catch {
+    return false;
+  }
 }
 
 function uint8ToBase64(bytes) {

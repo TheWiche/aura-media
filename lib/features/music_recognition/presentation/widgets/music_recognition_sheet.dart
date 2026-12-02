@@ -70,7 +70,7 @@ class _MusicRecognitionSheetState extends State<MusicRecognitionSheet>
     final key = _quickKeyController.text.trim();
     if (key.isEmpty) return;
     await SettingsService.instance.setShazamProvider(
-      ShazamApiProvider.rapidApiShazamFree,
+      ShazamApiProvider.rapidApiShazam,
     );
     await SettingsService.instance.setShazamApiKey(key);
     if (!mounted) return;
