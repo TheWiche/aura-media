@@ -26,6 +26,7 @@ class NativePlatformService {
   void Function(String url)? _onNewOpenMainUrlCallback;
   void Function(String action)? _onQuickActionCallback;
   void Function(double amplitude)? _onAudioAmplitudeCallback;
+  void Function(Map<String, dynamic> payload)? _onFloatingCaptureCallback;
   bool _handlerRegistered = false;
 
   void _ensureMethodCallHandler() {
@@ -52,8 +53,23 @@ class NativePlatformService {
         if (raw is num) {
           _onAudioAmplitudeCallback?.call(raw.toDouble().clamp(0.0, 1.0));
         }
+      } else if (call.method == 'onFloatingCaptureReady') {
+        final raw = call.arguments;
+        if (raw is Map) {
+          _onFloatingCaptureCallback?.call(Map<String, dynamic>.from(raw));
+        }
       }
     });
+  }
+
+  /// Listen for audio clips captured while the floating Pop-Up VYRO bubble was tapped.
+  void setFloatingCaptureHandler(
+    void Function(Map<String, dynamic> payload)? callback,
+  ) {
+    _onFloatingCaptureCallback = callback;
+    if (callback != null) {
+      _ensureMethodCallHandler();
+    }
   }
 
   /// Listen for quick actions triggered from Android Home Widget or app shortcuts.
@@ -282,19 +298,6 @@ class NativePlatformService {
     }
   }
 
-  /// Returns whether Android 10+ internal AudioPlaybackCapture is supported.
-  Future<bool> isInternalAudioCaptureSupported() async {
-    if (!Platform.isAndroid) return false;
-    try {
-      final supported = await _channel.invokeMethod<bool>(
-        'isInternalAudioCaptureSupported',
-      );
-      return supported ?? false;
-    } catch (_) {
-      return false;
-    }
-  }
-
   /// Starts native 44.1 kHz mono 16-bit PCM capture on Android (microphone).
   Future<bool> startAudioCapture({int sampleRate = 44100}) async {
     if (!Platform.isAndroid) return false;
@@ -306,15 +309,70 @@ class NativePlatformService {
     return ok ?? false;
   }
 
-  /// Requests Android MediaProjection permission and starts internal playback capture.
-  Future<bool> startInternalAudioCapture({int sampleRate = 44100}) async {
+  /// Checks whether "Display over other apps" permission is granted.
+  Future<bool> canDrawOverlays() async {
+    if (!Platform.isAndroid) return false;
+    try {
+      return await _channel.invokeMethod<bool>('canDrawOverlays') ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Opens Android Settings for "Display over other apps" for VYRO.
+  Future<bool> requestOverlayPermission() async {
+    if (!Platform.isAndroid) return false;
+    try {
+      return await _channel.invokeMethod<bool>('requestOverlayPermission') ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> isFloatingBubbleActive() async {
+    if (!Platform.isAndroid) return false;
+    try {
+      return await _channel.invokeMethod<bool>('isFloatingBubbleActive') ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Launches the Shazam-style floating VYRO bubble (uses mic FGS, zero screen projection).
+  Future<bool> startFloatingBubble({bool minimizeApp = true}) async {
     if (!Platform.isAndroid) return false;
     _ensureMethodCallHandler();
-    final ok = await _channel.invokeMethod<bool>(
-      'startInternalAudioCapture',
-      {'sampleRate': sampleRate},
-    );
-    return ok ?? false;
+    return await _channel.invokeMethod<bool>(
+          'startFloatingBubble',
+          {'minimizeApp': minimizeApp},
+        ) ??
+        false;
+  }
+
+  Future<void> stopFloatingBubble() async {
+    if (!Platform.isAndroid) return;
+    try {
+      await _channel.invokeMethod<bool>('stopFloatingBubble');
+    } catch (_) {}
+  }
+
+  Future<void> updateFloatingBubbleResult({
+    required String title,
+    required String artist,
+    String? youtubeUrl,
+    String? error,
+  }) async {
+    if (!Platform.isAndroid) return;
+    try {
+      await _channel.invokeMethod<bool>('updateFloatingBubbleResult', {
+        'title': title,
+        'artist': artist,
+        'youtubeUrl': youtubeUrl ?? '',
+        'error': error ?? '',
+      });
+    } catch (_) {}
   }
 
   /// Stops native PCM capture and returns metadata including temp file `path`.

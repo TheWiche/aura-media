@@ -4,48 +4,60 @@ import 'package:flutter/services.dart';
 import '../../../../core/services/native_platform_service.dart';
 import '../models/recognized_track.dart';
 
-enum AudioCaptureSource {
-  microphone,
-  internalAudio,
-}
-
 abstract class AudioCaptureService {
   Stream<double> get amplitudeStream;
-  Future<bool> isInternalCaptureSupported();
-  Future<void> startCapture({
-    int sampleRate = 44100,
-    AudioCaptureSource source = AudioCaptureSource.microphone,
-  });
+  Stream<Map<String, dynamic>> get floatingCaptureStream;
+  Future<void> startCapture({int sampleRate = 44100});
   Future<CapturedAudioClip> stopCapture();
+  Future<CapturedAudioClip> readCapturedPcmFile(Map<String, dynamic> info);
   Future<void> cancelCapture();
+
+  Future<bool> canDrawOverlays();
+  Future<bool> requestOverlayPermission();
+  Future<bool> isFloatingBubbleActive();
+  Future<bool> startFloatingBubble({bool minimizeApp = true});
+  Future<void> stopFloatingBubble();
+  Future<void> updateFloatingBubbleResult({
+    required String title,
+    required String artist,
+    String? youtubeUrl,
+    String? error,
+  });
+
   Future<void> dispose();
 }
 
 /// Captures 44.1 kHz mono 16-bit PCM via Android's native `AudioRecord`
-/// (from either Microphone or internal device AudioPlaybackCapture on Android 10+),
-/// computes energy metrics to reject silent recordings, and always deletes
-/// the temporary cache file right after reading it.
+/// (`UNPROCESSED` / `MIC`, never invoking MediaProjection/screen capture),
+/// plus Pop-Up VYRO floating bubble lifecycle for recognizing audio playing
+/// in other apps on the same device.
 class NativeAndroidAudioCaptureService implements AudioCaptureService {
   final NativePlatformService _native;
   final StreamController<double> _amplitudeController =
       StreamController<double>.broadcast();
+  final StreamController<Map<String, dynamic>> _floatingCaptureController =
+      StreamController<Map<String, dynamic>>.broadcast();
 
   NativeAndroidAudioCaptureService({NativePlatformService? native})
-      : _native = native ?? NativePlatformService.instance;
+      : _native = native ?? NativePlatformService.instance {
+    if (Platform.isAndroid) {
+      _native.setFloatingCaptureHandler((payload) {
+        if (!_floatingCaptureController.isClosed) {
+          _floatingCaptureController.add(payload);
+        }
+      });
+    }
+  }
 
   @override
   Stream<double> get amplitudeStream => _amplitudeController.stream;
 
   @override
-  Future<bool> isInternalCaptureSupported() {
-    return _native.isInternalAudioCaptureSupported();
-  }
+  Stream<Map<String, dynamic>> get floatingCaptureStream =>
+      _floatingCaptureController.stream;
 
   @override
-  Future<void> startCapture({
-    int sampleRate = 44100,
-    AudioCaptureSource source = AudioCaptureSource.microphone,
-  }) async {
+  Future<void> startCapture({int sampleRate = 44100}) async {
     if (!Platform.isAndroid) {
       throw const RecognitionException(
         RecognitionErrorType.unsupportedPlatform,
@@ -60,9 +72,7 @@ class NativeAndroidAudioCaptureService implements AudioCaptureService {
     });
 
     try {
-      final started = source == AudioCaptureSource.internalAudio
-          ? await _native.startInternalAudioCapture(sampleRate: sampleRate)
-          : await _native.startAudioCapture(sampleRate: sampleRate);
+      final started = await _native.startAudioCapture(sampleRate: sampleRate);
 
       if (!started) {
         throw const RecognitionException(
@@ -74,13 +84,7 @@ class NativeAndroidAudioCaptureService implements AudioCaptureService {
       if (e.code == 'PERMISSION_DENIED') {
         throw const RecognitionException(
           RecognitionErrorType.permissionDenied,
-          'No se concedió permiso para capturar el audio del teléfono.',
-        );
-      }
-      if (e.code == 'UNSUPPORTED_ANDROID') {
-        throw const RecognitionException(
-          RecognitionErrorType.unsupportedPlatform,
-          'La captura de audio interno requiere Android 10 o superior.',
+          'No se concedió permiso para usar el micrófono.',
         );
       }
       throw RecognitionException(
@@ -100,7 +104,13 @@ class NativeAndroidAudioCaptureService implements AudioCaptureService {
         'No se pudo obtener el audio grabado.',
       );
     }
+    return readCapturedPcmFile(info);
+  }
 
+  @override
+  Future<CapturedAudioClip> readCapturedPcmFile(
+    Map<String, dynamic> info,
+  ) async {
     final path = info['path'] as String?;
     final sampleRate = (info['sampleRate'] as num?)?.toInt() ?? 44100;
     final channels = (info['channels'] as num?)?.toInt() ?? 1;
@@ -155,9 +165,43 @@ class NativeAndroidAudioCaptureService implements AudioCaptureService {
   }
 
   @override
+  Future<bool> canDrawOverlays() => _native.canDrawOverlays();
+
+  @override
+  Future<bool> requestOverlayPermission() => _native.requestOverlayPermission();
+
+  @override
+  Future<bool> isFloatingBubbleActive() => _native.isFloatingBubbleActive();
+
+  @override
+  Future<bool> startFloatingBubble({bool minimizeApp = true}) =>
+      _native.startFloatingBubble(minimizeApp: minimizeApp);
+
+  @override
+  Future<void> stopFloatingBubble() => _native.stopFloatingBubble();
+
+  @override
+  Future<void> updateFloatingBubbleResult({
+    required String title,
+    required String artist,
+    String? youtubeUrl,
+    String? error,
+  }) =>
+      _native.updateFloatingBubbleResult(
+        title: title,
+        artist: artist,
+        youtubeUrl: youtubeUrl,
+        error: error,
+      );
+
+  @override
   Future<void> dispose() async {
     _native.setAudioAmplitudeHandler(null);
+    if (Platform.isAndroid) {
+      _native.setFloatingCaptureHandler(null);
+    }
     await _native.cancelAudioCapture();
     await _amplitudeController.close();
+    await _floatingCaptureController.close();
   }
 }

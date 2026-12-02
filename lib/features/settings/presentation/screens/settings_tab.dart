@@ -96,7 +96,7 @@ class _SettingsTabState extends State<SettingsTab> {
 
   bool _storagePermissionGranted = false;
   bool _batteryOptimizationIgnored = false;
-  String _appVersion = '2.2.0+20';
+  String _appVersion = '2.3.0+21';
 
   @override
   void initState() {

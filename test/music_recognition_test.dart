@@ -57,29 +57,36 @@ CapturedAudioClip _makeLoudClip({double durationSeconds = 3.0}) {
 class _FakeAudioCaptureService implements AudioCaptureService {
   final StreamController<double> _controller =
       StreamController<double>.broadcast();
+  final StreamController<Map<String, dynamic>> _floatingCtrl =
+      StreamController<Map<String, dynamic>>.broadcast();
+
   CapturedAudioClip? clipToReturn;
   int startCount = 0;
   int stopCount = 0;
   int cancelCount = 0;
-  bool internalSupported = true;
-  AudioCaptureSource? lastSource;
+  bool overlayGranted = true;
+  bool bubbleRunning = false;
+  bool overlayRequested = false;
+  String? lastBubbleResultTitle;
+  String? lastBubbleResultUrl;
 
   @override
   Stream<double> get amplitudeStream => _controller.stream;
+
+  @override
+  Stream<Map<String, dynamic>> get floatingCaptureStream =>
+      _floatingCtrl.stream;
 
   void emitAmplitude(double value) {
     if (!_controller.isClosed) _controller.add(value);
   }
 
-  @override
-  Future<bool> isInternalCaptureSupported() async => internalSupported;
+  void emitFloatingCapture(Map<String, dynamic> info) {
+    if (!_floatingCtrl.isClosed) _floatingCtrl.add(info);
+  }
 
   @override
-  Future<void> startCapture({
-    int sampleRate = 44100,
-    AudioCaptureSource source = AudioCaptureSource.microphone,
-  }) async {
-    lastSource = source;
+  Future<void> startCapture({int sampleRate = 44100}) async {
     startCount++;
   }
 
@@ -90,13 +97,55 @@ class _FakeAudioCaptureService implements AudioCaptureService {
   }
 
   @override
+  Future<CapturedAudioClip> readCapturedPcmFile(
+    Map<String, dynamic> info,
+  ) async {
+    return clipToReturn ?? _makeLoudClip();
+  }
+
+  @override
   Future<void> cancelCapture() async {
     cancelCount++;
   }
 
   @override
+  Future<bool> canDrawOverlays() async => overlayGranted;
+
+  @override
+  Future<bool> requestOverlayPermission() async {
+    overlayRequested = true;
+    return true;
+  }
+
+  @override
+  Future<bool> isFloatingBubbleActive() async => bubbleRunning;
+
+  @override
+  Future<bool> startFloatingBubble({bool minimizeApp = true}) async {
+    bubbleRunning = true;
+    return true;
+  }
+
+  @override
+  Future<void> stopFloatingBubble() async {
+    bubbleRunning = false;
+  }
+
+  @override
+  Future<void> updateFloatingBubbleResult({
+    required String title,
+    required String artist,
+    String? youtubeUrl,
+    String? error,
+  }) async {
+    lastBubbleResultTitle = title;
+    lastBubbleResultUrl = youtubeUrl;
+  }
+
+  @override
   Future<void> dispose() async {
     await _controller.close();
+    await _floatingCtrl.close();
   }
 }
 
@@ -708,30 +757,34 @@ void main() {
       await tester.pump(const Duration(milliseconds: 200));
 
       expect(find.text('Escuchando...'), findsOneWidget);
-      expect(find.text('Audio del celular'), findsOneWidget);
+      expect(find.text('Burbuja flotante (otras apps)'), findsOneWidget);
       expect(find.textContaining('consultas este mes'), findsNothing);
+      expect(find.text('Audio del celular'), findsNothing);
       expect(cubit.state.status, RecognitionStatus.recording);
 
-      // Switch to internal device audio capture source inside sheet
-      await tester.tap(find.text('Audio del celular'));
+      // Toggle Pop-Up VYRO floating bubble (uses mic FGS + overlay, zero screen projection)
+      await tester.ensureVisible(find.text('Burbuja flotante (otras apps)'));
+      await tester.tap(find.text('Burbuja flotante (otras apps)'));
       await tester.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 30)),
       );
       await tester.pump();
-      expect(cubit.state.captureSource, AudioCaptureSource.internalAudio);
-      expect(fakeCapture.lastSource, AudioCaptureSource.internalAudio);
-      expect(find.text('Escuchando audio interno...'), findsOneWidget);
+      expect(cubit.state.floatingBubbleActive, isTrue);
+      expect(fakeCapture.bubbleRunning, isTrue);
+      expect(find.text('Desactivar burbuja flotante'), findsOneWidget);
 
-      // Advance recording past 2.5s and tap "Analizar ya" in the UI
-      await tester.pump(const Duration(milliseconds: 2600));
-      await tester.ensureVisible(find.text('Analizar ya'));
-      await tester.tap(find.text('Analizar ya'));
-      await tester.pump();
+      // Simulate floating bubble capture completing from another app
+      fakeCapture.emitFloatingCapture({'path': '/tmp/bubble.pcm'});
       await tester.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 50)),
       );
       await tester.pump();
 
+      expect(fakeCapture.lastBubbleResultTitle, 'Midnight City');
+      expect(
+        fakeCapture.lastBubbleResultUrl,
+        'https://www.youtube.com/watch?v=dX3k_QDnzHE',
+      );
       expect(find.text('Midnight City'), findsWidgets);
       expect(find.text('Descargar · MP3'), findsOneWidget);
       expect(find.text('Ver formatos'), findsOneWidget);

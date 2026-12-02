@@ -9,7 +9,6 @@ import '../../../../core/theme/vyro_dimensions.dart';
 import '../../../../core/theme/vyro_typography.dart';
 import '../../../../shared/widgets/vyro_button.dart';
 import '../../../../shared/widgets/vyro_card.dart';
-import '../../data/datasources/audio_capture_service.dart';
 import '../../data/models/recognized_track.dart';
 import '../bloc/music_recognition_cubit.dart';
 import '../bloc/music_recognition_state.dart';
@@ -35,7 +34,7 @@ class MusicRecognitionSheet extends StatefulWidget {
 }
 
 class _MusicRecognitionSheetState extends State<MusicRecognitionSheet>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   late final AnimationController _pulseController;
   final TextEditingController _quickKeyController = TextEditingController();
   bool _obscureQuickKey = true;
@@ -43,6 +42,7 @@ class _MusicRecognitionSheetState extends State<MusicRecognitionSheet>
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _pulseController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 1100),
@@ -51,6 +51,7 @@ class _MusicRecognitionSheetState extends State<MusicRecognitionSheet>
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       final cubit = context.read<MusicRecognitionCubit>();
+      unawaited(cubit.syncFloatingBubbleStatus());
       final st = cubit.state.status;
       if (widget.autoStart &&
           st != RecognitionStatus.recording &&
@@ -61,7 +62,15 @@ class _MusicRecognitionSheetState extends State<MusicRecognitionSheet>
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && mounted) {
+      context.read<MusicRecognitionCubit>().completePendingBubbleActivation();
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _pulseController.dispose();
     _quickKeyController.dispose();
     super.dispose();
@@ -170,34 +179,12 @@ class _MusicRecognitionSheetState extends State<MusicRecognitionSheet>
     MusicRecognitionState state,
   ) {
     final isAnalyzing = state.status == RecognitionStatus.analyzing;
-    final isInternal = state.captureSource == AudioCaptureSource.internalAudio;
     final amp = state.currentAmplitude;
 
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 8),
       child: Column(
         children: [
-          if (state.internalCaptureSupported && !isAnalyzing) ...[
-            _SourceSelectorRow(
-              selectedSource: state.captureSource,
-              tokens: tokens,
-              onSelect: (source) => context
-                  .read<MusicRecognitionCubit>()
-                  .switchCaptureSource(source),
-            ),
-            if (isInternal) ...[
-              const SizedBox(height: 8),
-              Text(
-                'Android usa su diálogo estándar para acceder al audio interno · VYRO no graba tu pantalla',
-                textAlign: TextAlign.center,
-                style: VyroTypography.bodySmall.copyWith(
-                  fontSize: 11,
-                  color: tokens.textSecondary,
-                ),
-              ),
-            ],
-            const SizedBox(height: 16),
-          ],
           AnimatedBuilder(
             animation: _pulseController,
             builder: (context, _) {
@@ -248,9 +235,7 @@ class _MusicRecognitionSheetState extends State<MusicRecognitionSheet>
           ),
           const SizedBox(height: 22),
           Text(
-            isAnalyzing
-                ? 'Identificando canción...'
-                : (isInternal ? 'Escuchando audio interno...' : 'Escuchando...'),
+            isAnalyzing ? 'Identificando canción...' : 'Escuchando...',
             textAlign: TextAlign.center,
             style: VyroTypography.headingMedium.copyWith(
               color: tokens.textPrimary,
@@ -260,16 +245,14 @@ class _MusicRecognitionSheetState extends State<MusicRecognitionSheet>
           Text(
             isAnalyzing
                 ? 'Buscando coincidencia musical'
-                : (isInternal
-                    ? 'Reproduce el video o canción en tu celular (puedes cambiar de app mientras escucho)'
-                    : 'Acerca tu teléfono a la fuente de sonido'),
+                : 'Acerca tu teléfono a la fuente de sonido',
             textAlign: TextAlign.center,
             style: VyroTypography.bodyMedium.copyWith(
               color: tokens.textSecondary,
             ),
           ),
-          const SizedBox(height: 24),
-          if (!isAnalyzing)
+          const SizedBox(height: 20),
+          if (!isAnalyzing) ...[
             Row(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
@@ -298,6 +281,16 @@ class _MusicRecognitionSheetState extends State<MusicRecognitionSheet>
                 ),
               ],
             ),
+            const SizedBox(height: 14),
+            _FloatingBubblePill(
+              active: state.floatingBubbleActive,
+              awaitingOverlay: state.awaitingOverlayPermission,
+              tokens: tokens,
+              onTap: () => context
+                  .read<MusicRecognitionCubit>()
+                  .toggleFloatingBubble(),
+            ),
+          ],
         ],
       ),
     );
@@ -603,16 +596,17 @@ class _MusicRecognitionSheetState extends State<MusicRecognitionSheet>
               },
             ),
           ],
-          if (state.internalCaptureSupported) ...[
-            const SizedBox(height: 12),
-            _SourceSelectorRow(
-              selectedSource: state.captureSource,
+          const SizedBox(height: 12),
+          Center(
+            child: _FloatingBubblePill(
+              active: state.floatingBubbleActive,
+              awaitingOverlay: state.awaitingOverlayPermission,
               tokens: tokens,
-              onSelect: (source) => context
+              onTap: () => context
                   .read<MusicRecognitionCubit>()
-                  .switchCaptureSource(source),
+                  .toggleFloatingBubble(),
             ),
-          ],
+          ),
         ],
       ],
     );
@@ -793,82 +787,65 @@ class _MinimalBars extends StatelessWidget {
   }
 }
 
-class _SourceSelectorRow extends StatelessWidget {
-  final AudioCaptureSource selectedSource;
+class _FloatingBubblePill extends StatelessWidget {
+  final bool active;
+  final bool awaitingOverlay;
   final VyroThemeTokens tokens;
-  final ValueChanged<AudioCaptureSource> onSelect;
+  final VoidCallback onTap;
 
-  const _SourceSelectorRow({
-    required this.selectedSource,
+  const _FloatingBubblePill({
+    required this.active,
+    required this.awaitingOverlay,
     required this.tokens,
-    required this.onSelect,
+    required this.onTap,
   });
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.all(4),
-      decoration: BoxDecoration(
-        color: tokens.surface,
-        borderRadius: VyroDimensions.radiusFull,
-        border: Border.all(color: tokens.border),
-      ),
-      child: Row(
-        children: [
-          _buildOption(
-            source: AudioCaptureSource.microphone,
-            icon: Icons.mic_none_rounded,
-            label: 'Micrófono',
-          ),
-          const SizedBox(width: 4),
-          _buildOption(
-            source: AudioCaptureSource.internalAudio,
-            icon: Icons.phone_android_rounded,
-            label: 'Audio del celular',
-          ),
-        ],
-      ),
-    );
-  }
+    final label = active
+        ? 'Desactivar burbuja flotante'
+        : (awaitingOverlay
+            ? 'Permiso concedido · Activar burbuja'
+            : 'Burbuja flotante (otras apps)');
 
-  Widget _buildOption({
-    required AudioCaptureSource source,
-    required IconData icon,
-    required String label,
-  }) {
-    final active = selectedSource == source;
-    return Expanded(
-      child: InkWell(
-        onTap: () => onSelect(source),
-        borderRadius: VyroDimensions.radiusFull,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-          decoration: BoxDecoration(
-            color: active ? tokens.primary : Colors.transparent,
-            borderRadius: VyroDimensions.radiusFull,
+    return InkWell(
+      onTap: onTap,
+      borderRadius: VyroDimensions.radiusFull,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+        decoration: BoxDecoration(
+          color: active
+              ? tokens.primary.withValues(alpha: 0.14)
+              : tokens.surface,
+          borderRadius: VyroDimensions.radiusFull,
+          border: Border.all(
+            color: active ? tokens.primary : tokens.border,
           ),
-          alignment: Alignment.center,
-          child: FittedBox(
-            fit: BoxFit.scaleDown,
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(
-                  icon,
-                  size: 16,
-                  color: active ? tokens.onPrimary : tokens.textSecondary,
-                ),
-                const SizedBox(width: 6),
-                Text(
-                  label,
-                  style: VyroTypography.label.copyWith(
-                    fontSize: 12,
-                    color: active ? tokens.onPrimary : tokens.textSecondary,
-                  ),
-                ),
-              ],
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              active
+                  ? Icons.bubble_chart_rounded
+                  : Icons.picture_in_picture_alt_rounded,
+              size: 16,
+              color: active ? tokens.primary : tokens.textSecondary,
             ),
-          ),
+            const SizedBox(width: 8),
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: VyroTypography.bodySmall.copyWith(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: active ? tokens.primary : tokens.textPrimary,
+                ),
+              ),
+            ),
+          ],
         ),
       ),
     );

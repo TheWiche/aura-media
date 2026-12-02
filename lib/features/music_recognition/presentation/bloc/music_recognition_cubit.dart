@@ -24,6 +24,7 @@ class MusicRecognitionCubit extends Cubit<MusicRecognitionState> {
 
   Timer? _recordingTimer;
   StreamSubscription<double>? _amplitudeSub;
+  StreamSubscription<Map<String, dynamic>>? _floatingSub;
   bool _isFinalizingCapture = false;
   final List<double> _recentAmplitudes = [];
 
@@ -49,16 +50,9 @@ class MusicRecognitionCubit extends Cubit<MusicRecognitionState> {
           ),
         ) {
     _settings.changesNotifier.addListener(_onSettingsChanged);
-    unawaited(_checkInternalSupport());
-  }
-
-  Future<void> _checkInternalSupport() async {
-    try {
-      final supported = await _audioCapture.isInternalCaptureSupported();
-      if (!isClosed) {
-        emit(state.copyWith(internalCaptureSupported: supported));
-      }
-    } catch (_) {}
+    _floatingSub =
+        _audioCapture.floatingCaptureStream.listen(_handleFloatingCapture);
+    unawaited(syncFloatingBubbleStatus());
   }
 
   static List<RecognizedTrack> _loadHistory(SettingsService settings) {
@@ -85,35 +79,222 @@ class MusicRecognitionCubit extends Cubit<MusicRecognitionState> {
     );
   }
 
-  Future<void> switchCaptureSource(
-    AudioCaptureSource source, {
-    bool restartListening = true,
-  }) async {
-    if (state.captureSource == source && state.isBusy) return;
-    if (state.status == RecognitionStatus.analyzing) return;
+  Future<void> syncFloatingBubbleStatus() async {
+    try {
+      final active = await _audioCapture.isFloatingBubbleActive();
+      if (!isClosed) {
+        emit(state.copyWith(floatingBubbleActive: active));
+      }
+    } catch (_) {}
+  }
 
-    emit(state.copyWith(captureSource: source, clearError: true));
+  /// Toggles Pop-Up VYRO floating bubble (uses Mic FGS, zero screen projection).
+  Future<void> toggleFloatingBubble() async {
+    if (state.floatingBubbleActive) {
+      await _audioCapture.stopFloatingBubble();
+      if (!isClosed) {
+        emit(
+          state.copyWith(
+            floatingBubbleActive: false,
+            awaitingOverlayPermission: false,
+            clearError: true,
+          ),
+        );
+      }
+      return;
+    }
+
+    if (!_settings.hasValidRecognitionConfig()) {
+      emit(
+        state.copyWith(
+          status: RecognitionStatus.error,
+          clearTrack: true,
+          errorType: RecognitionErrorType.missingApiKey,
+          errorMessage: _settings.getShazamProvider() ==
+                  ShazamApiProvider.customProxy
+              ? 'Configura la URL de tu servidor proxy en Ajustes para identificar canciones.'
+              : 'Configura tu API Key gratuita de RapidAPI (ShazamAPI) para comenzar a identificar canciones.',
+        ),
+      );
+      return;
+    }
+
+    final micPerm = await _requestMicPermission();
+    if (micPerm.isPermanentlyDenied) {
+      emit(
+        state.copyWith(
+          status: RecognitionStatus.error,
+          clearTrack: true,
+          errorType: RecognitionErrorType.permissionPermanentlyDenied,
+          errorMessage:
+              'El permiso de micrófono fue bloqueado. Actívalo en Ajustes del sistema.',
+        ),
+      );
+      return;
+    }
+    if (!micPerm.isGranted) {
+      emit(
+        state.copyWith(
+          status: RecognitionStatus.error,
+          clearTrack: true,
+          errorType: RecognitionErrorType.permissionDenied,
+          errorMessage:
+              'Necesitamos permiso de micrófono para la burbuja flotante.',
+        ),
+      );
+      return;
+    }
+
+    final hasOverlay = await _audioCapture.canDrawOverlays();
+    if (!hasOverlay) {
+      if (state.status == RecognitionStatus.recording) {
+        await cancelListening();
+      }
+      if (!isClosed) {
+        emit(state.copyWith(awaitingOverlayPermission: true, clearError: true));
+      }
+      await _audioCapture.requestOverlayPermission();
+      return;
+    }
+
     if (state.status == RecognitionStatus.recording) {
       await cancelListening();
     }
-    if (isClosed) return;
-    if (restartListening) {
-      await startListening(source: source);
+
+    final started = await _audioCapture.startFloatingBubble(minimizeApp: true);
+    if (!isClosed) {
+      emit(
+        state.copyWith(
+          floatingBubbleActive: started,
+          awaitingOverlayPermission: false,
+          clearError: true,
+        ),
+      );
     }
   }
 
-  /// Starts a single recognition session; ignores duplicate calls while busy.
-  Future<void> startListening({AudioCaptureSource? source}) async {
+  /// Automatically starts the floating bubble when returning from Android Overlay settings.
+  Future<void> completePendingBubbleActivation() async {
+    await syncFloatingBubbleStatus();
+    if (isClosed || !state.awaitingOverlayPermission) return;
+
+    final hasOverlay = await _audioCapture.canDrawOverlays();
+    if (!hasOverlay) {
+      emit(state.copyWith(awaitingOverlayPermission: false));
+      return;
+    }
+
+    final started = await _audioCapture.startFloatingBubble(minimizeApp: true);
+    if (!isClosed) {
+      emit(
+        state.copyWith(
+          floatingBubbleActive: started,
+          awaitingOverlayPermission: false,
+          clearError: true,
+        ),
+      );
+    }
+  }
+
+  Future<void> _handleFloatingCapture(Map<String, dynamic> info) async {
+    if (isClosed || _isFinalizingCapture) return;
+    _isFinalizingCapture = true;
+    try {
+      if (!_settings.hasValidRecognitionConfig()) {
+        await _audioCapture.updateFloatingBubbleResult(
+          title: '',
+          artist: '',
+          error: 'Configura tu proxy o API Key en VYRO',
+        );
+        return;
+      }
+
+      if (!isClosed) {
+        emit(
+          state.copyWith(
+            status: RecognitionStatus.analyzing,
+            analyzingLabel: 'Identificando desde burbuja...',
+            clearError: true,
+          ),
+        );
+      }
+
+      final clip = await _audioCapture.readCapturedPcmFile(info);
+      final track = await _recognitionService.recognizeAudio(
+        clip,
+        onStageChanged: (label) {
+          if (!isClosed && state.status == RecognitionStatus.analyzing) {
+            emit(state.copyWith(analyzingLabel: label));
+          }
+        },
+      );
+
+      await _appendHistory(track);
+      unawaited(
+        NotificationService.instance.showRecognitionResultNotification(
+          title: track.title,
+          artist: track.artist,
+        ),
+      );
+      await _audioCapture.updateFloatingBubbleResult(
+        title: track.title,
+        artist: track.artist,
+        youtubeUrl: track.youtubeUrl,
+      );
+
+      if (!isClosed) {
+        emit(
+          state.copyWith(
+            status: RecognitionStatus.success,
+            recognizedTrack: track,
+            monthlyUsageCount: _settings.getRecognitionUsageCount(),
+            clearError: true,
+          ),
+        );
+      }
+    } on RecognitionException catch (e) {
+      await _audioCapture.updateFloatingBubbleResult(
+        title: '',
+        artist: '',
+        error: e.message,
+      );
+      if (!isClosed) {
+        emit(
+          state.copyWith(
+            status: RecognitionStatus.error,
+            clearTrack: true,
+            errorType: e.type,
+            errorMessage: e.message,
+            monthlyUsageCount: _settings.getRecognitionUsageCount(),
+          ),
+        );
+      }
+    } catch (e) {
+      await _audioCapture.updateFloatingBubbleResult(
+        title: '',
+        artist: '',
+        error: 'No se pudo identificar el audio',
+      );
+      if (!isClosed) {
+        emit(
+          state.copyWith(
+            status: RecognitionStatus.error,
+            clearTrack: true,
+            errorType: RecognitionErrorType.unknown,
+            errorMessage: 'Error inesperado al reconocer la canción: $e',
+          ),
+        );
+      }
+    } finally {
+      _isFinalizingCapture = false;
+    }
+  }
+
+  /// Starts a single microphone recognition session; ignores duplicate calls while busy.
+  Future<void> startListening() async {
     if (state.isBusy || _isFinalizingCapture) return;
 
-    final activeSource = source ?? state.captureSource;
-    final targetMaxSeconds = activeSource == AudioCaptureSource.internalAudio
-        ? (_recordingDurationSeconds > 5.0 ? _recordingDurationSeconds : 7.0)
-        : _recordingDurationSeconds;
-
-    if (state.captureSource != activeSource) {
-      emit(state.copyWith(captureSource: activeSource));
-    }
+    final targetMaxSeconds = _recordingDurationSeconds;
 
     if (!_settings.hasValidRecognitionConfig()) {
       emit(
@@ -178,12 +359,11 @@ class MusicRecognitionCubit extends Cubit<MusicRecognitionState> {
         );
       });
 
-      await _audioCapture.startCapture(source: activeSource);
+      await _audioCapture.startCapture();
 
       emit(
         state.copyWith(
           status: RecognitionStatus.recording,
-          captureSource: activeSource,
           elapsedSeconds: 0.0,
           maxSeconds: targetMaxSeconds,
           currentAmplitude: 0.0,
@@ -202,10 +382,8 @@ class MusicRecognitionCubit extends Cubit<MusicRecognitionState> {
             return;
           }
           final nextElapsed = state.elapsedSeconds + 0.1;
-          final minSmartSeconds =
-              activeSource == AudioCaptureSource.internalAudio ? 3.5 : 3.0;
           final hasClearSustainedSignal = targetMaxSeconds > 3.2 &&
-              nextElapsed >= minSmartSeconds &&
+              nextElapsed >= 3.0 &&
               _recentAmplitudes.length >= 12 &&
               (_recentAmplitudes.reduce((a, b) => a + b) /
                       _recentAmplitudes.length) >=
@@ -277,14 +455,6 @@ class MusicRecognitionCubit extends Cubit<MusicRecognitionState> {
       );
 
       await _appendHistory(track);
-      if (state.captureSource == AudioCaptureSource.internalAudio) {
-        unawaited(
-          NotificationService.instance.showRecognitionResultNotification(
-            title: track.title,
-            artist: track.artist,
-          ),
-        );
-      }
       if (!isClosed) {
         emit(
           state.copyWith(
@@ -393,6 +563,7 @@ class MusicRecognitionCubit extends Cubit<MusicRecognitionState> {
   Future<void> close() async {
     _settings.changesNotifier.removeListener(_onSettingsChanged);
     _recordingTimer?.cancel();
+    await _floatingSub?.cancel();
     await _cleanupRecorder();
     await _audioCapture.dispose();
     return super.close();

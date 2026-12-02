@@ -3,9 +3,10 @@
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
 
-    <!-- Microphone & Internal Audio Capture for Music Recognition -->
+    <!-- Microphone & Pop-Up Overlay Recognition (No MediaProjection screen prompt) -->
     <uses-permission android:name="android.permission.RECORD_AUDIO"/>
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
 
     <!-- Storage Permissions -->
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"/>
@@ -87,10 +88,10 @@
             android:name="com.pravera.flutter_foreground_task.service.ForegroundService"
             android:foregroundServiceType="dataSync"
             android:exported="false" />
-        <!-- Internal Device Audio Playback Capture Service (Android 10+) -->
+        <!-- Floating Pop-Up VYRO Recognition Bubble Service (Microphone FGS, zero screen projection) -->
         <service
-            android:name=".VyroAudioCaptureService"
-            android:foregroundServiceType="mediaProjection"
+            android:name=".VyroFloatingBubbleService"
+            android:foregroundServiceType="microphone"
             android:exported="false" />
         <!-- Native Music Player Foreground MediaSession Service -->
         <service
