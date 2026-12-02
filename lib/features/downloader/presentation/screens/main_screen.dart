@@ -101,6 +101,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
           HomeTab(
             key: _homeTabKey,
             onNavigateToQueue: () => _onTabSelected(1),
+            onNavigateToSettings: () => _onTabSelected(3),
           ),
           QueueTab(onNavigateToHome: () => _onTabSelected(0)),
           const CompletedTab(),

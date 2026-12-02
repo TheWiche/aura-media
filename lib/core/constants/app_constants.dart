@@ -58,4 +58,12 @@ class AppConstants {
   static const String prefTasksHistory = 'aura_download_tasks_v1';
   static const String prefPendingEnqueueTasks = 'aura_pending_enqueue_tasks_v1';
   static const String prefPendingMainOpenUrl = 'aura_pending_main_open_url';
+
+  // Music recognition (Shazam) keys
+  static const String prefShazamProvider = 'pref_shazam_provider';
+  static const String prefShazamRapidApiKey = 'pref_shazam_rapidapi_key';
+  static const String prefShazamProxyUrl = 'pref_shazam_proxy_url';
+  static const String prefRecognitionUsageMonth = 'pref_recognition_usage_month';
+  static const String prefRecognitionUsageCount = 'pref_recognition_usage_count';
+  static const String prefRecognitionHistory = 'pref_recognition_history_v1';
 }

@@ -76,6 +76,8 @@
 	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Aura necesita acceso al micrófono para escuchar e identificar canciones cercanas.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Aura necesita acceso para guardar videos y audios descargados en tu galería.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>

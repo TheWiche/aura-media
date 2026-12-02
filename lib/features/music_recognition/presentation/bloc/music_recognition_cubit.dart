@@ -1,0 +1,335 @@
+import 'dart:async';
+import 'dart:convert';
+import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:permission_handler/permission_handler.dart';
+import '../../../../core/services/permission_service.dart';
+import '../../../../core/services/settings_service.dart';
+import '../../data/datasources/audio_capture_service.dart';
+import '../../data/datasources/shazam_recognition_service.dart';
+import '../../data/models/recognized_track.dart';
+import 'music_recognition_state.dart';
+
+typedef MicPermissionRequester = Future<PermissionStatus> Function();
+
+class MusicRecognitionCubit extends Cubit<MusicRecognitionState> {
+  static const int _maxHistoryItems = 15;
+  static const int _waveformBarCount = 24;
+
+  final AudioCaptureService _audioCapture;
+  final ShazamRecognitionService _recognitionService;
+  final SettingsService _settings;
+  final MicPermissionRequester _requestMicPermission;
+  final double _recordingDurationSeconds;
+
+  Timer? _recordingTimer;
+  StreamSubscription<double>? _amplitudeSub;
+  bool _isFinalizingCapture = false;
+
+  MusicRecognitionCubit({
+    AudioCaptureService? audioCapture,
+    ShazamRecognitionService? recognitionService,
+    SettingsService? settings,
+    MicPermissionRequester? requestMicPermission,
+    double recordingDurationSeconds = 6.0,
+  })  : _audioCapture = audioCapture ?? NativeAndroidAudioCaptureService(),
+        _recognitionService =
+            recognitionService ?? ShazamRecognitionService(),
+        _settings = settings ?? SettingsService.instance,
+        _requestMicPermission = requestMicPermission ??
+            PermissionService.instance.requestMicrophonePermission,
+        _recordingDurationSeconds = recordingDurationSeconds,
+        super(
+          MusicRecognitionState(
+            maxSeconds: recordingDurationSeconds,
+            history: _loadHistory(settings ?? SettingsService.instance),
+            monthlyUsageCount:
+                (settings ?? SettingsService.instance).getRecognitionUsageCount(),
+          ),
+        ) {
+    _settings.changesNotifier.addListener(_onSettingsChanged);
+  }
+
+  static List<RecognizedTrack> _loadHistory(SettingsService settings) {
+    final raw = settings.getRecognitionHistoryRaw();
+    final list = <RecognizedTrack>[];
+    for (final entry in raw) {
+      try {
+        final decoded = jsonDecode(entry);
+        if (decoded is Map<String, dynamic>) {
+          list.add(RecognizedTrack.fromJson(decoded));
+        }
+      } catch (_) {}
+    }
+    return list;
+  }
+
+  void _onSettingsChanged() {
+    if (isClosed) return;
+    emit(
+      state.copyWith(
+        monthlyUsageCount: _settings.getRecognitionUsageCount(),
+        history: _loadHistory(_settings),
+      ),
+    );
+  }
+
+  /// Starts a single recognition session; ignores duplicate calls while busy.
+  Future<void> startListening() async {
+    if (state.isBusy || _isFinalizingCapture) return;
+
+    if (!_settings.hasValidRecognitionConfig()) {
+      emit(
+        state.copyWith(
+          status: RecognitionStatus.error,
+          clearTrack: true,
+          errorType: RecognitionErrorType.missingApiKey,
+          errorMessage: _settings.getShazamProvider() ==
+                  ShazamApiProvider.customProxy
+              ? 'Configura la URL de tu servidor proxy en Ajustes para identificar canciones.'
+              : 'Configura tu API Key gratuita de RapidAPI (ShazamAPI) para comenzar a identificar canciones.',
+        ),
+      );
+      return;
+    }
+
+    final permStatus = await _requestMicPermission();
+    if (permStatus.isPermanentlyDenied) {
+      emit(
+        state.copyWith(
+          status: RecognitionStatus.error,
+          clearTrack: true,
+          errorType: RecognitionErrorType.permissionPermanentlyDenied,
+          errorMessage:
+              'El permiso de micrófono fue bloqueado. Actívalo en los Ajustes del sistema para escuchar música.',
+        ),
+      );
+      return;
+    }
+
+    if (!permStatus.isGranted) {
+      emit(
+        state.copyWith(
+          status: RecognitionStatus.error,
+          clearTrack: true,
+          errorType: RecognitionErrorType.permissionDenied,
+          errorMessage:
+              'Necesitamos permiso de micrófono para escuchar la canción.',
+        ),
+      );
+      return;
+    }
+
+    try {
+      await _amplitudeSub?.cancel();
+      _amplitudeSub = _audioCapture.amplitudeStream.listen((amp) {
+        if (isClosed || state.status != RecognitionStatus.recording) return;
+        final nextWave = List<double>.from(state.waveformSamples)..add(amp);
+        if (nextWave.length > _waveformBarCount) {
+          nextWave.removeAt(0);
+        }
+        emit(
+          state.copyWith(
+            currentAmplitude: amp,
+            waveformSamples: nextWave,
+          ),
+        );
+      });
+
+      await _audioCapture.startCapture();
+
+      emit(
+        state.copyWith(
+          status: RecognitionStatus.recording,
+          elapsedSeconds: 0.0,
+          maxSeconds: _recordingDurationSeconds,
+          currentAmplitude: 0.0,
+          waveformSamples: List<double>.filled(_waveformBarCount, 0.05),
+          clearTrack: true,
+          clearError: true,
+        ),
+      );
+
+      _recordingTimer?.cancel();
+      _recordingTimer = Timer.periodic(
+        const Duration(milliseconds: 100),
+        (timer) {
+          if (isClosed || state.status != RecognitionStatus.recording) {
+            timer.cancel();
+            return;
+          }
+          final nextElapsed = state.elapsedSeconds + 0.1;
+          if (nextElapsed >= _recordingDurationSeconds) {
+            timer.cancel();
+            emit(state.copyWith(elapsedSeconds: _recordingDurationSeconds));
+            unawaited(stopAndAnalyze());
+          } else {
+            emit(state.copyWith(elapsedSeconds: nextElapsed));
+          }
+        },
+      );
+    } on RecognitionException catch (e) {
+      await _cleanupRecorder();
+      emit(
+        state.copyWith(
+          status: RecognitionStatus.error,
+          errorType: e.type,
+          errorMessage: e.message,
+        ),
+      );
+    } catch (e) {
+      await _cleanupRecorder();
+      emit(
+        state.copyWith(
+          status: RecognitionStatus.error,
+          errorType: RecognitionErrorType.unknown,
+          errorMessage: 'No se pudo iniciar el micrófono: $e',
+        ),
+      );
+    }
+  }
+
+  /// Stops active recording and sends the captured audio to Shazam + YouTube.
+  Future<void> stopAndAnalyze() async {
+    if (_isFinalizingCapture || state.status != RecognitionStatus.recording) {
+      return;
+    }
+    _isFinalizingCapture = true;
+    _recordingTimer?.cancel();
+    _recordingTimer = null;
+
+    emit(
+      state.copyWith(
+        status: RecognitionStatus.analyzing,
+        analyzingLabel: 'Identificando canción...',
+        currentAmplitude: 0.0,
+      ),
+    );
+
+    try {
+      final clip = await _audioCapture.stopCapture();
+      await _amplitudeSub?.cancel();
+      _amplitudeSub = null;
+
+      final track = await _recognitionService.recognizeAudio(
+        clip,
+        onStageChanged: (label) {
+          if (!isClosed && state.status == RecognitionStatus.analyzing) {
+            emit(state.copyWith(analyzingLabel: label));
+          }
+        },
+      );
+
+      await _appendHistory(track);
+      if (!isClosed) {
+        emit(
+          state.copyWith(
+            status: RecognitionStatus.success,
+            recognizedTrack: track,
+            monthlyUsageCount: _settings.getRecognitionUsageCount(),
+            clearError: true,
+          ),
+        );
+      }
+    } on RecognitionException catch (e) {
+      if (!isClosed) {
+        emit(
+          state.copyWith(
+            status: RecognitionStatus.error,
+            clearTrack: true,
+            errorType: e.type,
+            errorMessage: e.message,
+            monthlyUsageCount: _settings.getRecognitionUsageCount(),
+          ),
+        );
+      }
+    } catch (e) {
+      if (!isClosed) {
+        emit(
+          state.copyWith(
+            status: RecognitionStatus.error,
+            clearTrack: true,
+            errorType: RecognitionErrorType.unknown,
+            errorMessage: 'Error inesperado al reconocer la canción: $e',
+          ),
+        );
+      }
+    } finally {
+      _isFinalizingCapture = false;
+    }
+  }
+
+  /// Cancels active listening and cleans up temporary audio immediately.
+  Future<void> cancelListening() async {
+    _recordingTimer?.cancel();
+    _recordingTimer = null;
+    await _cleanupRecorder();
+    if (!isClosed) {
+      emit(
+        state.copyWith(
+          status: RecognitionStatus.idle,
+          elapsedSeconds: 0.0,
+          currentAmplitude: 0.0,
+          waveformSamples: const [],
+          clearTrack: true,
+          clearError: true,
+        ),
+      );
+    }
+  }
+
+  void reset() {
+    if (state.isBusy) return;
+    emit(
+      state.copyWith(
+        status: RecognitionStatus.idle,
+        elapsedSeconds: 0.0,
+        currentAmplitude: 0.0,
+        waveformSamples: const [],
+        clearTrack: true,
+        clearError: true,
+      ),
+    );
+  }
+
+  Future<void> clearHistory() async {
+    await _settings.setRecognitionHistoryRaw(const []);
+    if (!isClosed) {
+      emit(state.copyWith(history: const []));
+    }
+  }
+
+  Future<void> _appendHistory(RecognizedTrack track) async {
+    final current = List<RecognizedTrack>.from(state.history);
+    current.removeWhere(
+      (t) =>
+          t.title.toLowerCase() == track.title.toLowerCase() &&
+          t.artist.toLowerCase() == track.artist.toLowerCase(),
+    );
+    current.insert(0, track);
+    if (current.length > _maxHistoryItems) {
+      current.removeRange(_maxHistoryItems, current.length);
+    }
+    final encoded = current.map((e) => jsonEncode(e.toJson())).toList();
+    await _settings.setRecognitionHistoryRaw(encoded);
+    if (!isClosed) {
+      emit(state.copyWith(history: current));
+    }
+  }
+
+  Future<void> _cleanupRecorder() async {
+    await _amplitudeSub?.cancel();
+    _amplitudeSub = null;
+    try {
+      await _audioCapture.cancelCapture();
+    } catch (_) {}
+  }
+
+  @override
+  Future<void> close() async {
+    _settings.changesNotifier.removeListener(_onSettingsChanged);
+    _recordingTimer?.cancel();
+    await _cleanupRecorder();
+    await _audioCapture.dispose();
+    return super.close();
+  }
+}

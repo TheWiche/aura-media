@@ -8,6 +8,10 @@ import '../../../../core/theme/aura_typography.dart';
 import '../../../../shared/widgets/aura_button.dart';
 import '../../../../shared/widgets/aura_card.dart';
 import '../../../../shared/widgets/aura_format_selector.dart';
+import '../../../music_recognition/data/models/recognized_track.dart';
+import '../../../music_recognition/presentation/bloc/music_recognition_cubit.dart';
+import '../../../music_recognition/presentation/bloc/music_recognition_state.dart';
+import '../../../music_recognition/presentation/widgets/music_recognition_sheet.dart';
 import '../../data/datasources/youtube_extractor.dart';
 import '../../data/models/download_task.dart';
 import '../../data/models/media_metadata.dart';
@@ -18,11 +22,13 @@ import '../widgets/media_preview_card.dart';
 
 class HomeTab extends StatefulWidget {
   final VoidCallback onNavigateToQueue;
+  final VoidCallback? onNavigateToSettings;
   final String? initialUrl;
 
   const HomeTab({
     super.key,
     required this.onNavigateToQueue,
+    this.onNavigateToSettings,
     this.initialUrl,
   });
 
@@ -40,6 +46,7 @@ class HomeTabState extends State<HomeTab> {
   VideoStreamOption? _selectedVideoOption;
   AudioStreamOption? _selectedAudioOption;
   String? _lastUrlForOptions;
+  RecognizedTrack? _lastRecognizedTrack;
 
   @override
   void initState() {
@@ -110,6 +117,69 @@ class HomeTabState extends State<HomeTab> {
     }
   }
 
+  void _applyRecognizedTrack(RecognizedTrack track) {
+    final ytUrl = track.youtubeUrl;
+    if (ytUrl == null || ytUrl.isEmpty) return;
+    setState(() {
+      _lastRecognizedTrack = track;
+    });
+    handleIncomingUrl(ytUrl);
+  }
+
+  Future<void> _openMusicRecognition() async {
+    MusicRecognitionCubit? existingCubit;
+    try {
+      existingCubit = context.read<MusicRecognitionCubit>();
+    } catch (_) {
+      existingCubit = null;
+    }
+
+    final ownsCubit = existingCubit == null;
+    final cubit = existingCubit ?? MusicRecognitionCubit();
+    final tokens = AuraThemeTokens.of(context);
+
+    if (!cubit.state.isBusy) {
+      cubit.startListening();
+    }
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: tokens.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (ctx) {
+        return BlocProvider.value(
+          value: cubit,
+          child: BlocListener<MusicRecognitionCubit, MusicRecognitionState>(
+            listenWhen: (prev, curr) =>
+                prev.recognizedTrack != curr.recognizedTrack &&
+                curr.status == RecognitionStatus.success &&
+                curr.recognizedTrack != null,
+            listener: (_, recognitionState) {
+              final track = recognitionState.recognizedTrack;
+              if (track != null && track.hasYoutubeUrl) {
+                _applyRecognizedTrack(track);
+              }
+            },
+            child: MusicRecognitionSheet(
+              onUseTrackUrl: _applyRecognizedTrack,
+              onOpenSettings: widget.onNavigateToSettings,
+            ),
+          ),
+        );
+      },
+    );
+
+    if (cubit.state.status == RecognitionStatus.recording) {
+      await cubit.cancelListening();
+    }
+    if (ownsCubit) {
+      await cubit.close();
+    }
+  }
+
   VideoStreamOption? _activeVideoOption(MediaMetadata? meta) {
     if (meta == null || meta.videoOptions.isEmpty) return null;
     if (_selectedVideoOption != null &&
@@ -175,6 +245,7 @@ class HomeTabState extends State<HomeTab> {
     _urlController.clear();
     _selectedVideoOption = null;
     _selectedAudioOption = null;
+    _lastRecognizedTrack = null;
     context.read<DownloadBloc>().add(const ClearMetadataEvent());
 
     final tokens = AuraThemeTokens.of(context);
@@ -298,6 +369,7 @@ class HomeTabState extends State<HomeTab> {
                           _urlController.clear();
                           _selectedVideoOption = null;
                           _selectedAudioOption = null;
+                          _lastRecognizedTrack = null;
                           context
                               .read<DownloadBloc>()
                               .add(const ClearMetadataEvent());
@@ -320,15 +392,80 @@ class HomeTabState extends State<HomeTab> {
 
               const SizedBox(height: AuraDimensions.space3),
 
-              AuraButton(
-                label: state.isLoadingMetadata
-                    ? 'Analizando enlace...'
-                    : 'Analizar enlace',
-                icon: Icons.search_rounded,
-                variant: AuraButtonVariant.secondary,
-                isLoading: state.isLoadingMetadata,
-                onPressed: state.isLoadingMetadata ? null : _fetchMetadata,
+              Row(
+                children: [
+                  Expanded(
+                    flex: 3,
+                    child: AuraButton(
+                      label: state.isLoadingMetadata
+                          ? 'Analizando...'
+                          : 'Analizar enlace',
+                      icon: Icons.search_rounded,
+                      variant: AuraButtonVariant.secondary,
+                      isLoading: state.isLoadingMetadata,
+                      onPressed:
+                          state.isLoadingMetadata ? null : _fetchMetadata,
+                    ),
+                  ),
+                  const SizedBox(width: AuraDimensions.space3),
+                  Expanded(
+                    flex: 2,
+                    child: AuraButton(
+                      label: 'Escuchar',
+                      icon: Icons.mic_rounded,
+                      variant: AuraButtonVariant.secondary,
+                      onPressed: _openMusicRecognition,
+                    ),
+                  ),
+                ],
               ),
+
+              if (_lastRecognizedTrack != null) ...[
+                const SizedBox(height: AuraDimensions.space3),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: AuraDimensions.space3,
+                    vertical: AuraDimensions.space2,
+                  ),
+                  decoration: BoxDecoration(
+                    color: tokens.primary.withValues(alpha: 0.1),
+                    borderRadius: AuraDimensions.radiusMedium,
+                    border: Border.all(
+                      color: tokens.primary.withValues(alpha: 0.3),
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.graphic_eq_rounded,
+                        size: 16,
+                        color: tokens.primary,
+                      ),
+                      const SizedBox(width: AuraDimensions.space2),
+                      Expanded(
+                        child: Text(
+                          'Identificada: ${_lastRecognizedTrack!.artist} - ${_lastRecognizedTrack!.title}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: AuraTypography.bodySmall.copyWith(
+                            color: tokens.textPrimary,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      GestureDetector(
+                        onTap: () =>
+                            setState(() => _lastRecognizedTrack = null),
+                        child: Icon(
+                          Icons.close_rounded,
+                          size: 16,
+                          color: tokens.textSecondary,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
 
               if (state.metadataError != null) ...[
                 const SizedBox(height: AuraDimensions.space4),

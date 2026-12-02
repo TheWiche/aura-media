@@ -9,6 +9,7 @@ import 'core/theme/aura_colors.dart';
 import 'core/theme/aura_theme.dart';
 import 'features/downloader/presentation/bloc/download_bloc.dart';
 import 'features/downloader/presentation/screens/main_screen.dart';
+import 'features/music_recognition/presentation/bloc/music_recognition_cubit.dart';
 import 'features/share_modal/presentation/screens/share_modal_screen.dart';
 
 void main() async {
@@ -115,8 +116,11 @@ class _AuraAppState extends State<AuraApp> {
 
   @override
   Widget build(BuildContext context) {
-    return BlocProvider(
-      create: (context) => DownloadBloc(),
+    return MultiBlocProvider(
+      providers: [
+        BlocProvider(create: (context) => DownloadBloc()),
+        BlocProvider(create: (context) => MusicRecognitionCubit()),
+      ],
       child: MaterialApp(
         title: 'Aura',
         debugShowCheckedModeBanner: false,

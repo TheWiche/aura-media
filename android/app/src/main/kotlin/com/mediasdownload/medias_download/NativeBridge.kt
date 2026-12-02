@@ -9,10 +9,13 @@ import android.content.pm.ResolveInfo
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.Drawable
+import android.media.AudioFormat
+import android.media.AudioRecord
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
+import android.media.MediaRecorder
 import android.media.MediaScannerConnection
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
@@ -54,6 +57,15 @@ class NativeBridge(
     private var nativeChannel: MethodChannel? = null
     private var pendingDirectoryResult: MethodChannel.Result? = null
 
+    private val captureLock = Any()
+    @Volatile
+    private var isCapturingAudio = false
+    private var audioCaptureThread: Thread? = null
+    private var activeAudioRecord: AudioRecord? = null
+    private var activeCaptureFile: File? = null
+    private var captureStartTimeMs: Long = 0L
+    private var capturedByteCount: Long = 0L
+
     fun attachToEngine(flutterEngine: FlutterEngine) {
         val messenger = flutterEngine.dartExecutor.binaryMessenger
 
@@ -67,6 +79,7 @@ class NativeBridge(
     }
 
     fun detach() {
+        cancelAudioCaptureInternal(deleteFile = true)
         audioChannel?.setMethodCallHandler(null)
         nativeChannel?.setMethodCallHandler(null)
         audioChannel = null
@@ -315,6 +328,29 @@ class NativeBridge(
                     )
                     mainHandler.post {
                         result.success(savedPath)
+                    }
+                }
+            }
+
+            "startAudioCapture" -> {
+                val sampleRate = call.argument<Int>("sampleRate") ?: 44100
+                startAudioCapture(sampleRate, result)
+            }
+
+            "stopAudioCapture" -> {
+                backgroundExecutor.execute {
+                    val info = stopAudioCaptureInternal()
+                    mainHandler.post {
+                        result.success(info)
+                    }
+                }
+            }
+
+            "cancelAudioCapture" -> {
+                backgroundExecutor.execute {
+                    cancelAudioCaptureInternal(deleteFile = true)
+                    mainHandler.post {
+                        result.success(true)
                     }
                 }
             }
@@ -911,6 +947,208 @@ class NativeBridge(
             }
             try {
                 audioExtractor.release()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun startAudioCapture(sampleRate: Int, result: MethodChannel.Result) {
+        if (context.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            result.error("PERMISSION_DENIED", "Microphone permission not granted", null)
+            return
+        }
+
+        synchronized(captureLock) {
+            if (isCapturingAudio) {
+                result.error("ALREADY_RECORDING", "Audio capture already in progress", null)
+                return
+            }
+
+            val channelConfig = AudioFormat.CHANNEL_IN_MONO
+            val audioFormat = AudioFormat.ENCODING_PCM_16BIT
+            val minBuffer = AudioRecord.getMinBufferSize(sampleRate, channelConfig, audioFormat)
+            if (minBuffer == AudioRecord.ERROR || minBuffer == AudioRecord.ERROR_BAD_VALUE) {
+                result.error("RECORDER_UNSUPPORTED", "AudioRecord configuration unsupported", null)
+                return
+            }
+
+            val bufferSize = maxOf(minBuffer * 2, 4096)
+            val recorder = try {
+                AudioRecord(
+                    MediaRecorder.AudioSource.MIC,
+                    sampleRate,
+                    channelConfig,
+                    audioFormat,
+                    bufferSize
+                )
+            } catch (e: SecurityException) {
+                result.error("PERMISSION_DENIED", e.message, null)
+                return
+            } catch (e: Exception) {
+                result.error("RECORDER_INIT_FAILED", e.message, null)
+                return
+            }
+
+            if (recorder.state != AudioRecord.STATE_INITIALIZED) {
+                try {
+                    recorder.release()
+                } catch (_: Exception) {
+                }
+                result.error("RECORDER_INIT_FAILED", "AudioRecord failed to initialize", null)
+                return
+            }
+
+            val outFile = File(context.cacheDir, "aura_rec_${System.currentTimeMillis()}.pcm")
+            if (outFile.exists()) {
+                outFile.delete()
+            }
+
+            activeAudioRecord = recorder
+            activeCaptureFile = outFile
+            capturedByteCount = 0L
+            captureStartTimeMs = System.currentTimeMillis()
+            isCapturingAudio = true
+
+            val worker = Thread({
+                val readBuffer = ByteArray(minOf(bufferSize, 4096))
+                var lastLevelEmitMs = 0L
+                try {
+                    recorder.startRecording()
+                    outFile.outputStream().buffered().use { fos ->
+                        while (isCapturingAudio) {
+                            val read = recorder.read(readBuffer, 0, readBuffer.size)
+                            if (read > 0) {
+                                fos.write(readBuffer, 0, read)
+                                capturedByteCount += read
+
+                                val now = System.currentTimeMillis()
+                                if (now - lastLevelEmitMs >= 65L) {
+                                    lastLevelEmitMs = now
+                                    val level = computeNormalizedAmplitude(readBuffer, read)
+                                    mainHandler.post {
+                                        nativeChannel?.invokeMethod("onAudioAmplitude", level)
+                                    }
+                                }
+                            } else if (read < 0) {
+                                break
+                            }
+                        }
+                        fos.flush()
+                    }
+                } catch (_: Exception) {
+                } finally {
+                    try {
+                        if (recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                            recorder.stop()
+                        }
+                    } catch (_: Exception) {
+                    }
+                    try {
+                        recorder.release()
+                    } catch (_: Exception) {
+                    }
+                }
+            }, "AuraAudioCapture")
+
+            audioCaptureThread = worker
+            worker.start()
+            result.success(true)
+        }
+    }
+
+    private fun computeNormalizedAmplitude(pcmBytes: ByteArray, length: Int): Double {
+        if (length < 2) return 0.0
+        var sumSquares = 0.0
+        var sampleCount = 0
+        var i = 0
+        while (i + 1 < length) {
+            val low = pcmBytes[i].toInt() and 0xFF
+            val high = pcmBytes[i + 1].toInt()
+            val sample = (high shl 8) or low
+            val normalized = sample / 32768.0
+            sumSquares += normalized * normalized
+            sampleCount++
+            i += 2
+        }
+        if (sampleCount == 0) return 0.0
+        val rms = kotlin.math.sqrt(sumSquares / sampleCount)
+        return (rms * 3.5).coerceIn(0.0, 1.0)
+    }
+
+    private fun stopAudioCaptureInternal(): Map<String, Any>? {
+        val thread: Thread?
+        val file: File?
+        val startMs: Long
+
+        synchronized(captureLock) {
+            if (!isCapturingAudio && activeCaptureFile == null) {
+                return null
+            }
+            isCapturingAudio = false
+            thread = audioCaptureThread
+            file = activeCaptureFile
+            startMs = captureStartTimeMs
+            try {
+                activeAudioRecord?.stop()
+            } catch (_: Exception) {
+            }
+        }
+
+        try {
+            thread?.join(1500L)
+        } catch (_: Exception) {
+        }
+
+        val durationMs = maxOf(0L, System.currentTimeMillis() - startMs)
+        synchronized(captureLock) {
+            audioCaptureThread = null
+            activeAudioRecord = null
+            activeCaptureFile = null
+        }
+
+        if (file == null || !file.exists()) {
+            return null
+        }
+
+        return mapOf(
+            "path" to file.absolutePath,
+            "sampleRate" to 44100,
+            "channels" to 1,
+            "durationMs" to durationMs,
+            "byteCount" to file.length(),
+        )
+    }
+
+    private fun cancelAudioCaptureInternal(deleteFile: Boolean) {
+        val thread: Thread?
+        val file: File?
+
+        synchronized(captureLock) {
+            isCapturingAudio = false
+            thread = audioCaptureThread
+            file = activeCaptureFile
+            try {
+                activeAudioRecord?.stop()
+            } catch (_: Exception) {
+            }
+        }
+
+        try {
+            thread?.join(1000L)
+        } catch (_: Exception) {
+        }
+
+        synchronized(captureLock) {
+            audioCaptureThread = null
+            activeAudioRecord = null
+            activeCaptureFile = null
+        }
+
+        if (deleteFile && file != null && file.exists()) {
+            try {
+                file.delete()
             } catch (_: Exception) {
             }
         }

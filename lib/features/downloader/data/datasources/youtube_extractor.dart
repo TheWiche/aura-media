@@ -1342,10 +1342,107 @@ class YoutubeExtractor {
     return Exception('No se pudo obtener la información del enlace: $e');
   }
 
+  /// Searches YouTube for the best official audio/video match for [artist] and [title].
+  Future<YoutubeSearchMatch?> searchTrackOnYoutube(
+    String artist,
+    String title,
+  ) async {
+    final cleanArtist = artist.trim();
+    final cleanTitle = title.trim();
+    if (cleanTitle.isEmpty && cleanArtist.isEmpty) return null;
+
+    final primaryQuery = cleanArtist.isNotEmpty
+        ? '$cleanArtist - $cleanTitle Official Audio'
+        : '$cleanTitle Official Audio';
+
+    final results = await _yt.search
+        .search(primaryQuery)
+        .timeout(const Duration(seconds: 10));
+
+    final candidates = results.where((v) => !v.isLive).take(10).toList();
+    if (candidates.isEmpty) return null;
+
+    final titleLower = cleanTitle.toLowerCase();
+    final artistLower = cleanArtist.toLowerCase();
+    final wantsRemix = titleLower.contains('remix');
+    final wantsLive = titleLower.contains('live') || titleLower.contains('vivo');
+
+    Video? best;
+    int bestScore = -9999;
+
+    for (final video in candidates) {
+      int score = 0;
+      final vTitle = video.title.toLowerCase();
+      final vAuthor = video.author.toLowerCase();
+      final dur = video.duration;
+
+      if (dur != null && dur.inSeconds < 35) {
+        score -= 40; // Avoid YouTube Shorts / snippets
+      } else if (dur != null && dur.inSeconds <= 600) {
+        score += 10;
+      }
+
+      if (cleanTitle.isNotEmpty && vTitle.contains(titleLower)) score += 35;
+      if (cleanArtist.isNotEmpty &&
+          (vTitle.contains(artistLower) || vAuthor.contains(artistLower))) {
+        score += 25;
+      }
+
+      if (vTitle.contains('official audio')) score += 22;
+      if (vTitle.contains('official video') ||
+          vTitle.contains('official music video')) {
+        score += 16;
+      }
+      if (vAuthor.endsWith(' - topic')) score += 24;
+      if (vTitle.contains('audio')) score += 8;
+      if (vTitle.contains('lyrics') || vTitle.contains('letra')) score += 5;
+
+      if (!wantsRemix && vTitle.contains('remix')) score -= 18;
+      if (!wantsLive &&
+          (vTitle.contains('live') || vTitle.contains('en vivo'))) {
+        score -= 14;
+      }
+      if (vTitle.contains('cover') ||
+          vTitle.contains('karaoke') ||
+          vTitle.contains('slowed') ||
+          vTitle.contains('nightcore') ||
+          vTitle.contains('reaction')) {
+        score -= 25;
+      }
+
+      if (score > bestScore) {
+        bestScore = score;
+        best = video;
+      }
+    }
+
+    final chosen = best ?? candidates.first;
+    return YoutubeSearchMatch(
+      url: 'https://www.youtube.com/watch?v=${chosen.id.value}',
+      title: chosen.title,
+      author: chosen.author,
+      duration: chosen.duration,
+    );
+  }
+
   void close() {
     _yt.close();
     _httpClient.close();
   }
+}
+
+class YoutubeSearchMatch {
+  final String url;
+  final String title;
+  final String author;
+  final Duration? duration;
+
+  const YoutubeSearchMatch({
+    required this.url,
+    required this.title,
+    required this.author,
+    this.duration,
+  });
 }
 
 class _ManifestFetchResult {

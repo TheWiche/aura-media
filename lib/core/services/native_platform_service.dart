@@ -24,6 +24,7 @@ class NativePlatformService {
 
   void Function(String sharedText)? _onNewShareCallback;
   void Function(String url)? _onNewOpenMainUrlCallback;
+  void Function(double amplitude)? _onAudioAmplitudeCallback;
   bool _handlerRegistered = false;
 
   void _ensureMethodCallHandler() {
@@ -40,8 +41,21 @@ class NativePlatformService {
         if (url != null && url.trim().isNotEmpty) {
           _onNewOpenMainUrlCallback?.call(url.trim());
         }
+      } else if (call.method == 'onAudioAmplitude') {
+        final raw = call.arguments;
+        if (raw is num) {
+          _onAudioAmplitudeCallback?.call(raw.toDouble().clamp(0.0, 1.0));
+        }
       }
     });
+  }
+
+  /// Listen for real-time microphone amplitude levels (`0.0..1.0`) while recording.
+  void setAudioAmplitudeHandler(void Function(double amplitude)? callback) {
+    _onAudioAmplitudeCallback = callback;
+    if (callback != null) {
+      _ensureMethodCallHandler();
+    }
   }
 
   /// Listen for subsequent share intents delivered to ShareModalActivity via onNewIntent.
@@ -168,12 +182,12 @@ class NativePlatformService {
 
   /// Reads versionName+versionCode from Android PackageInfo.
   Future<String> getAppVersion() async {
-    if (!Platform.isAndroid) return '1.5.2+14';
+    if (!Platform.isAndroid) return '1.6.0+15';
     try {
       final version = await _channel.invokeMethod<String>('getAppVersion');
-      return (version != null && version.isNotEmpty) ? version : '1.5.2+14';
+      return (version != null && version.isNotEmpty) ? version : '1.6.0+15';
     } catch (_) {
-      return '1.5.2+14';
+      return '1.6.0+15';
     }
   }
 
@@ -244,5 +258,34 @@ class NativePlatformService {
     } catch (_) {
       return null;
     }
+  }
+
+  /// Starts native 44.1 kHz mono 16-bit PCM capture on Android.
+  Future<bool> startAudioCapture({int sampleRate = 44100}) async {
+    if (!Platform.isAndroid) return false;
+    _ensureMethodCallHandler();
+    final ok = await _channel.invokeMethod<bool>(
+      'startAudioCapture',
+      {'sampleRate': sampleRate},
+    );
+    return ok ?? false;
+  }
+
+  /// Stops native PCM capture and returns metadata including temp file `path`.
+  Future<Map<String, dynamic>?> stopAudioCapture() async {
+    if (!Platform.isAndroid) return null;
+    final raw = await _channel.invokeMethod<Map<dynamic, dynamic>>(
+      'stopAudioCapture',
+    );
+    if (raw == null) return null;
+    return Map<String, dynamic>.from(raw);
+  }
+
+  /// Cancels any active capture and deletes its temporary audio file.
+  Future<void> cancelAudioCapture() async {
+    if (!Platform.isAndroid) return;
+    try {
+      await _channel.invokeMethod<bool>('cancelAudioCapture');
+    } catch (_) {}
   }
 }

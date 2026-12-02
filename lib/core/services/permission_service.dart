@@ -16,6 +16,23 @@ class PermissionService {
     return result.isGranted;
   }
 
+  /// Check if microphone permission is granted
+  Future<bool> hasMicrophonePermission() async {
+    return await Permission.microphone.isGranted;
+  }
+
+  /// Request microphone permission for music recognition
+  Future<PermissionStatus> requestMicrophonePermission() async {
+    final status = await Permission.microphone.status;
+    if (status.isGranted) return status;
+    return await Permission.microphone.request();
+  }
+
+  /// Open system app settings when a permission is permanently denied
+  Future<bool> openSystemAppSettings() async {
+    return await openAppSettings();
+  }
+
   /// Check if notification permission is granted
   Future<bool> hasNotificationPermission() async {
     return await Permission.notification.isGranted;

@@ -50,6 +50,11 @@ class _SettingsTabState extends State<SettingsTab> {
   late int _maxConcurrency;
   late bool _saveHistory;
 
+  late ShazamApiProvider _shazamProvider;
+  String? _shazamApiKey;
+  String? _shazamProxyUrl;
+  int _recognitionUsageCount = 0;
+
   String? _audioPlayerName;
   String? _videoPlayerName;
 
@@ -60,7 +65,7 @@ class _SettingsTabState extends State<SettingsTab> {
 
   bool _storagePermissionGranted = false;
   bool _batteryOptimizationIgnored = false;
-  String _appVersion = '1.5.2+14';
+  String _appVersion = '1.6.0+15';
 
   @override
   void initState() {
@@ -103,6 +108,11 @@ class _SettingsTabState extends State<SettingsTab> {
     _wifiOnly = s.getWifiOnly();
     _maxConcurrency = s.getMaxConcurrentDownloads();
     _saveHistory = s.getSaveDownloadHistory();
+
+    _shazamProvider = s.getShazamProvider();
+    _shazamApiKey = s.getEffectiveShazamApiKey();
+    _shazamProxyUrl = s.getShazamProxyUrl();
+    _recognitionUsageCount = s.getRecognitionUsageCount();
   }
 
   Future<void> _loadPathsAndSystemStatus() async {
@@ -140,6 +150,145 @@ class _SettingsTabState extends State<SettingsTab> {
     if (mode == null) return;
     await SettingsService.instance.setThemeMode(mode);
     widget.onThemeModeChanged(mode);
+  }
+
+  Future<void> _editShazamApiKey() async {
+    final tokens = AuraThemeTokens.of(context);
+    final controller = TextEditingController(
+      text: SettingsService.instance.getStoredShazamApiKey() ?? '',
+    );
+    bool obscure = true;
+
+    final saved = await showDialog<String>(
+      context: context,
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (ctx, setDialogState) {
+            return AlertDialog(
+              backgroundColor: tokens.surface,
+              title: Text(
+                'API Key de RapidAPI',
+                style: AuraTypography.headingSmall
+                    .copyWith(color: tokens.textPrimary),
+              ),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Ingresa tu X-RapidAPI-Key gratuita de ShazamAPI en RapidAPI. Nunca se expone en el código fuente.',
+                    style: AuraTypography.bodySmall
+                        .copyWith(color: tokens.textSecondary, height: 1.4),
+                  ),
+                  const SizedBox(height: AuraDimensions.space3),
+                  TextField(
+                    controller: controller,
+                    obscureText: obscure,
+                    style: AuraTypography.bodyMedium
+                        .copyWith(color: tokens.textPrimary),
+                    decoration: InputDecoration(
+                      hintText: 'X-RapidAPI-Key',
+                      suffixIcon: IconButton(
+                        icon: Icon(
+                          obscure
+                              ? Icons.visibility_outlined
+                              : Icons.visibility_off_outlined,
+                          size: 18,
+                          color: tokens.textSecondary,
+                        ),
+                        onPressed: () =>
+                            setDialogState(() => obscure = !obscure),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              actions: [
+                if (SettingsService.instance.getStoredShazamApiKey() != null)
+                  TextButton(
+                    onPressed: () => Navigator.of(ctx).pop(''),
+                    child: Text('Eliminar',
+                        style: TextStyle(color: tokens.error)),
+                  ),
+                TextButton(
+                  onPressed: () => Navigator.of(ctx).pop(),
+                  child: Text('Cancelar',
+                      style: TextStyle(color: tokens.textSecondary)),
+                ),
+                FilledButton(
+                  onPressed: () =>
+                      Navigator.of(ctx).pop(controller.text.trim()),
+                  child: const Text('Guardar'),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+
+    controller.dispose();
+    if (saved != null) {
+      await SettingsService.instance.setShazamApiKey(saved);
+    }
+  }
+
+  Future<void> _editShazamProxyUrl() async {
+    final tokens = AuraThemeTokens.of(context);
+    final controller = TextEditingController(
+      text: SettingsService.instance.getShazamProxyUrl() ?? '',
+    );
+
+    final saved = await showDialog<String>(
+      context: context,
+      builder: (ctx) {
+        return AlertDialog(
+          backgroundColor: tokens.surface,
+          title: Text(
+            'URL de Proxy / Backend',
+            style:
+                AuraTypography.headingSmall.copyWith(color: tokens.textPrimary),
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Si alojaste tu propio servidor para ocultar la RapidAPI Key, ingresa la URL del endpoint POST (multipart field "audio").',
+                style: AuraTypography.bodySmall
+                    .copyWith(color: tokens.textSecondary, height: 1.4),
+              ),
+              const SizedBox(height: AuraDimensions.space3),
+              TextField(
+                controller: controller,
+                keyboardType: TextInputType.url,
+                style:
+                    AuraTypography.bodyMedium.copyWith(color: tokens.textPrimary),
+                decoration: const InputDecoration(
+                  hintText: 'https://tu-servidor.com/recognize',
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: Text('Cancelar',
+                  style: TextStyle(color: tokens.textSecondary)),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(controller.text.trim()),
+              child: const Text('Guardar'),
+            ),
+          ],
+        );
+      },
+    );
+
+    controller.dispose();
+    if (saved != null) {
+      await SettingsService.instance.setShazamProxyUrl(saved);
+    }
   }
 
   Future<void> _pickMediaPlayer(MediaType mediaType) async {
@@ -960,6 +1109,166 @@ class _SettingsTabState extends State<SettingsTab> {
                         .requestIgnoreBatteryOptimization();
                     await _loadPathsAndSystemStatus();
                   },
+                ),
+              ],
+            ),
+          ),
+
+          const SizedBox(height: AuraDimensions.space6),
+
+          // ── Reconocimiento Musical (Shazam) ─────────────────────────────────
+          const _SectionHeader(label: 'Reconocimiento Musical (Shazam)'),
+          const SizedBox(height: AuraDimensions.space2),
+          AuraCard(
+            child: Column(
+              children: [
+                if (SettingsService.instance.hasCompileTimeShazamProxy) ...[
+                  ListTile(
+                    contentPadding: const EdgeInsets.symmetric(
+                        horizontal: AuraDimensions.space4, vertical: 4),
+                    leading: _IconBadge(
+                      icon: Icons.graphic_eq_rounded,
+                      color: tokens.audio,
+                    ),
+                    title: Text(
+                      'Reconocimiento integrado',
+                      style: AuraTypography.label
+                          .copyWith(fontSize: 15, color: tokens.textPrimary),
+                    ),
+                    subtitle: Text(
+                      'Listo para usar mediante servidor seguro de Aura',
+                      style: AuraTypography.bodySmall
+                          .copyWith(color: tokens.audio),
+                    ),
+                  ),
+                ] else ...[
+                  _DropdownRow<ShazamApiProvider>(
+                    icon: Icons.graphic_eq_rounded,
+                    iconColor: tokens.primary,
+                    title: 'Motor ShazamAPI',
+                    subtitle: _shazamProvider.subtitle,
+                    value: _shazamProvider,
+                    items: ShazamApiProvider.values
+                        .map(
+                          (p) => DropdownMenuItem(
+                            value: p,
+                            child: Text(p.label),
+                          ),
+                        )
+                        .toList(),
+                    onChanged: (val) async {
+                      if (val == null) return;
+                      await SettingsService.instance.setShazamProvider(val);
+                    },
+                  ),
+                  Divider(
+                      height: 1,
+                      indent: 16,
+                      endIndent: 16,
+                      color: tokens.divider),
+                  if (_shazamProvider == ShazamApiProvider.customProxy)
+                    ListTile(
+                      contentPadding: const EdgeInsets.symmetric(
+                          horizontal: AuraDimensions.space4, vertical: 4),
+                      leading: _IconBadge(
+                        icon: Icons.dns_rounded,
+                        color: (_shazamProxyUrl != null &&
+                                _shazamProxyUrl!.isNotEmpty)
+                            ? tokens.audio
+                            : tokens.warning,
+                      ),
+                      title: Text(
+                        'URL del Proxy / Backend',
+                        style: AuraTypography.label
+                            .copyWith(fontSize: 15, color: tokens.textPrimary),
+                      ),
+                      subtitle: Text(
+                        (_shazamProxyUrl != null && _shazamProxyUrl!.isNotEmpty)
+                            ? _shazamProxyUrl!
+                            : 'Toca para configurar tu endpoint seguro',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: AuraTypography.bodySmall.copyWith(
+                          color: (_shazamProxyUrl != null &&
+                                  _shazamProxyUrl!.isNotEmpty)
+                              ? tokens.audio
+                              : tokens.warning,
+                        ),
+                      ),
+                      trailing: Icon(
+                        Icons.edit_outlined,
+                        size: AuraDimensions.smallIconSize,
+                        color: tokens.primary,
+                      ),
+                      onTap: _editShazamProxyUrl,
+                    )
+                  else
+                    ListTile(
+                      contentPadding: const EdgeInsets.symmetric(
+                          horizontal: AuraDimensions.space4, vertical: 4),
+                      leading: _IconBadge(
+                        icon: Icons.vpn_key_rounded,
+                        color: (_shazamApiKey != null &&
+                                _shazamApiKey!.isNotEmpty)
+                            ? tokens.audio
+                            : tokens.warning,
+                      ),
+                      title: Text(
+                        'RapidAPI Key (ShazamAPI)',
+                        style: AuraTypography.label
+                            .copyWith(fontSize: 15, color: tokens.textPrimary),
+                      ),
+                      subtitle: Text(
+                        SettingsService.instance.hasCompileTimeShazamKey
+                            ? 'Configurada en compilación (--dart-define)'
+                            : (_shazamApiKey != null &&
+                                    _shazamApiKey!.isNotEmpty)
+                                ? 'Configurada · ••••${_shazamApiKey!.length > 4 ? _shazamApiKey!.substring(_shazamApiKey!.length - 4) : ''}'
+                                : 'Sin configurar · Toca para pegar tu clave gratuita',
+                        style: AuraTypography.bodySmall.copyWith(
+                          color: (_shazamApiKey != null &&
+                                  _shazamApiKey!.isNotEmpty)
+                              ? tokens.audio
+                              : tokens.warning,
+                        ),
+                      ),
+                      trailing: Icon(
+                        Icons.edit_outlined,
+                        size: AuraDimensions.smallIconSize,
+                        color: tokens.primary,
+                      ),
+                      onTap: SettingsService.instance.hasCompileTimeShazamKey
+                          ? null
+                          : _editShazamApiKey,
+                    ),
+                ],
+                Divider(height: 1, indent: 16, endIndent: 16, color: tokens.divider),
+                ListTile(
+                  contentPadding: const EdgeInsets.symmetric(
+                      horizontal: AuraDimensions.space4, vertical: 4),
+                  leading: _IconBadge(
+                    icon: Icons.analytics_outlined,
+                    color: tokens.video,
+                  ),
+                  title: Text(
+                    'Consultas este mes',
+                    style: AuraTypography.label
+                        .copyWith(fontSize: 15, color: tokens.textPrimary),
+                  ),
+                  subtitle: Text(
+                    '$_recognitionUsageCount peticiones enviadas este mes',
+                    style: AuraTypography.bodySmall
+                        .copyWith(color: tokens.textSecondary),
+                  ),
+                  trailing: _recognitionUsageCount > 0
+                      ? TextButton(
+                          onPressed: () async {
+                            await SettingsService.instance
+                                .resetRecognitionUsage();
+                          },
+                          child: const Text('Reiniciar'),
+                        )
+                      : null,
                 ),
               ],
             ),
