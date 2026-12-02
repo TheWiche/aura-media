@@ -1,21 +1,24 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
-import '../../../../core/constants/app_constants.dart';
 import '../../../../core/services/native_platform_service.dart';
 import '../../../../core/services/settings_service.dart';
 import '../../../../core/services/share_intent_service.dart';
-import '../../../../core/theme/aura_colors.dart';
-import '../../../../core/theme/aura_dimensions.dart';
-import '../../../../core/theme/aura_typography.dart';
-import '../../../../shared/navigation/aura_bottom_navigation.dart';
-import '../../../../shared/widgets/aura_logo.dart';
+import '../../../../core/theme/vyro_colors.dart';
+import '../../../../core/theme/vyro_dimensions.dart';
+import '../../../../core/theme/vyro_typography.dart';
+import '../../../../shared/navigation/vyro_bottom_navigation.dart';
+import '../../../../shared/widgets/vyro_logo.dart';
+import '../../../music_player/presentation/bloc/music_player_cubit.dart';
+import '../../../music_player/presentation/screens/music_tab.dart';
+import '../../../music_player/presentation/widgets/vyro_mini_player.dart';
 import '../../../settings/presentation/screens/settings_tab.dart';
+import '../../data/models/download_task.dart';
 import '../bloc/download_bloc.dart';
 import '../bloc/download_event.dart';
 import '../bloc/download_state.dart';
-import 'completed_tab.dart';
+import 'downloads_tab.dart';
 import 'home_tab.dart';
-import 'queue_tab.dart';
+import 'library_tab.dart';
 
 class MainScreen extends StatefulWidget {
   final ValueChanged<ThemeMode> onThemeModeChanged;
@@ -61,6 +64,24 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
         });
       }
     });
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        _refreshMusicLibrary();
+      }
+    });
+  }
+
+  void _refreshMusicLibrary() {
+    final completedAudio = context
+        .read<DownloadBloc>()
+        .state
+        .completedTasks
+        .where((t) => t.mediaType == MediaType.audio)
+        .toList();
+    context.read<MusicPlayerCubit>().refreshLibrary(
+          completedAudioTasks: completedAudio,
+        );
   }
 
   void _openIncomingUrlInHome(String url) {
@@ -91,6 +112,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     if (state == AppLifecycleState.resumed && mounted) {
       SettingsService.instance.reload();
       context.read<DownloadBloc>().add(const SyncTasksEvent());
+      _refreshMusicLibrary();
     }
   }
 
@@ -105,6 +127,9 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     setState(() {
       _currentIndex = index;
     });
+    if (index == 2 || index == 3) {
+      _refreshMusicLibrary();
+    }
   }
 
   void _handleThemeModeChanged(ThemeMode mode) {
@@ -112,57 +137,65 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     widget.onThemeModeChanged(mode);
   }
 
+  void _openSettingsScreen() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => SettingsScreen(
+          currentThemeMode: _selectedThemeMode,
+          onThemeModeChanged: _handleThemeModeChanged,
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final tokens = AuraThemeTokens.of(context);
+    final tokens = VyroThemeTokens.of(context);
 
     return BlocBuilder<DownloadBloc, DownloadState>(
       builder: (context, state) {
         final activeCount = state.activeTasks.length;
-        final completedCount = state.completedTasks.length;
 
         final screens = [
           HomeTab(
             key: _homeTabKey,
             onNavigateToQueue: () => _onTabSelected(1),
-            onNavigateToSettings: () => _onTabSelected(3),
+            onOpenSettings: _openSettingsScreen,
           ),
-          QueueTab(onNavigateToHome: () => _onTabSelected(0)),
-          const CompletedTab(),
-          SettingsTab(
-            currentThemeMode: _selectedThemeMode,
-            onThemeModeChanged: _handleThemeModeChanged,
+          DownloadsTab(
+            onPlayAudioInPlayer: () => _onTabSelected(2),
+          ),
+          MusicTab(
+            onGoToDownloads: () => _onTabSelected(1),
+            onListenMusic: () {
+              _onTabSelected(0);
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                _homeTabKey.currentState?.openMusicRecognition();
+              });
+            },
+          ),
+          LibraryTab(
+            onPlayAudioInPlayer: () => _onTabSelected(2),
           ),
         ];
 
         return Scaffold(
           appBar: AppBar(
-            titleSpacing: AuraDimensions.space5,
-            title: Row(
-              children: [
-                const AuraLogo(size: 28),
-                const SizedBox(width: AuraDimensions.space2),
-                Text(
-                  AppConstants.appName,
-                  style: AuraTypography.headingMedium.copyWith(
-                    color: tokens.textPrimary,
-                  ),
-                ),
-              ],
-            ),
+            titleSpacing: VyroDimensions.space5,
+            title: const VyroLogo(size: 26, showWordmark: true),
             actions: [
               if (state.downloadingCount > 0)
                 GestureDetector(
                   onTap: () => _onTabSelected(1),
                   child: Container(
-                    margin: const EdgeInsets.only(right: AuraDimensions.space2),
+                    margin: const EdgeInsets.only(right: 6),
                     padding: const EdgeInsets.symmetric(
-                      horizontal: AuraDimensions.space3,
+                      horizontal: 10,
                       vertical: 5,
                     ),
                     decoration: BoxDecoration(
                       color: tokens.primary.withValues(alpha: 0.14),
-                      borderRadius: AuraDimensions.radiusFull,
+                      borderRadius: VyroDimensions.radiusFull,
                       border: Border.all(
                         color: tokens.primary.withValues(alpha: 0.35),
                       ),
@@ -171,8 +204,8 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         SizedBox(
-                          width: 10,
-                          height: 10,
+                          width: 11,
+                          height: 11,
                           child: CircularProgressIndicator(
                             strokeWidth: 2,
                             color: tokens.primary,
@@ -180,10 +213,10 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
                         ),
                         const SizedBox(width: 6),
                         Text(
-                          '${state.downloadingCount} activas',
-                          style: AuraTypography.metricSmall.copyWith(
+                          '${state.downloadingCount}',
+                          style: VyroTypography.metricSmall.copyWith(
                             color: tokens.primary,
-                            fontWeight: FontWeight.w600,
+                            fontWeight: FontWeight.w700,
                           ),
                         ),
                       ],
@@ -191,43 +224,62 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
                   ),
                 ),
               IconButton(
-                tooltip: 'Analizar enlace copiado',
-                onPressed: () => _handleQuickAction('paste_and_analyze'),
                 icon: Icon(
                   Icons.content_paste_go_rounded,
                   color: tokens.textSecondary,
+                  size: 20,
                 ),
+                tooltip: 'Analizar enlace copiado',
+                onPressed: () {
+                  if (_currentIndex != 0) _onTabSelected(0);
+                  WidgetsBinding.instance.addPostFrameCallback((_) {
+                    _homeTabKey.currentState?.pasteAndAnalyzeFromClipboard();
+                  });
+                },
               ),
               IconButton(
-                tooltip: 'Identificar canción',
-                onPressed: () => _handleQuickAction('listen_music'),
                 icon: Icon(
-                  Icons.mic_rounded,
+                  Icons.mic_none_rounded,
                   color: tokens.primary,
+                  size: 22,
                 ),
+                tooltip: 'Identificar canción',
+                onPressed: () {
+                  if (_currentIndex != 0) _onTabSelected(0);
+                  WidgetsBinding.instance.addPostFrameCallback((_) {
+                    _homeTabKey.currentState?.openMusicRecognition();
+                  });
+                },
               ),
               IconButton(
-                tooltip: 'Ajustes',
-                onPressed: () => _onTabSelected(3),
                 icon: Icon(
                   Icons.settings_outlined,
-                  color: _currentIndex == 3
-                      ? tokens.primary
-                      : tokens.textSecondary,
+                  color: tokens.textSecondary,
+                  size: 21,
                 ),
+                tooltip: 'Ajustes',
+                onPressed: _openSettingsScreen,
               ),
-              const SizedBox(width: AuraDimensions.space2),
+              const SizedBox(width: 4),
             ],
           ),
           body: IndexedStack(
             index: _currentIndex,
             children: screens,
           ),
-          bottomNavigationBar: AuraBottomNavigation(
-            currentIndex: _currentIndex,
-            activeCount: activeCount,
-            completedCount: completedCount,
-            onDestinationSelected: _onTabSelected,
+          bottomNavigationBar: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (_currentIndex != 2)
+                VyroMiniPlayer(
+                  onOpenFullPlayer: () => _onTabSelected(2),
+                ),
+              VyroBottomNavigation(
+                currentIndex: _currentIndex,
+                onDestinationSelected: _onTabSelected,
+                activeDownloadsCount: activeCount,
+              ),
+            ],
           ),
         );
       },

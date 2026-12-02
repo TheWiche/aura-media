@@ -1,9 +1,9 @@
 import 'package:flutter/material.dart';
-import '../../../../core/theme/aura_colors.dart';
-import '../../../../core/theme/aura_dimensions.dart';
-import '../../../../core/theme/aura_typography.dart';
+import '../../../../core/theme/vyro_colors.dart';
+import '../../../../core/theme/vyro_dimensions.dart';
+import '../../../../core/theme/vyro_typography.dart';
 import '../../../../core/utils/formatters.dart';
-import '../../../../shared/widgets/aura_card.dart';
+import '../../../../shared/widgets/vyro_card.dart';
 import '../../data/models/media_metadata.dart';
 
 class MediaPreviewCard extends StatelessWidget {
@@ -18,7 +18,7 @@ class MediaPreviewCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final tokens = AuraThemeTokens.of(context);
+    final tokens = VyroThemeTokens.of(context);
     final stageLabel = switch (metadata.analysisStage) {
       AnalysisStage.instant => 'Conectando...',
       AnalysisStage.basicInfo => 'Calculando formatos...',
@@ -26,17 +26,17 @@ class MediaPreviewCard extends StatelessWidget {
       AnalysisStage.complete => null,
     };
 
-    return AuraCard(
-      padding: const EdgeInsets.all(AuraDimensions.space4),
+    return VyroCard(
+      padding: const EdgeInsets.all(VyroDimensions.space4),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           ClipRRect(
-            borderRadius: AuraDimensions.radiusMedium,
+            borderRadius: VyroDimensions.radiusMedium,
             child: Container(
-              width: 88,
-              height: 88,
-              color: tokens.primary.withValues(alpha: 0.12),
+              width: 84,
+              height: 84,
+              color: tokens.elevated,
               child: metadata.thumbnailUrl != null
                   ? Image.network(
                       metadata.thumbnailUrl!,
@@ -52,7 +52,7 @@ class MediaPreviewCard extends StatelessWidget {
                     ),
             ),
           ),
-          const SizedBox(width: AuraDimensions.space3),
+          const SizedBox(width: VyroDimensions.space3),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -61,25 +61,25 @@ class MediaPreviewCard extends StatelessWidget {
                   metadata.title,
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
-                  style: AuraTypography.headingSmall.copyWith(
+                  style: VyroTypography.headingSmall.copyWith(
                     fontSize: 15,
                     color: tokens.textPrimary,
                     height: 1.3,
                   ),
                 ),
-                const SizedBox(height: AuraDimensions.space1),
+                const SizedBox(height: VyroDimensions.space1),
                 Text(
                   metadata.author,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: AuraTypography.bodySmall.copyWith(
+                  style: VyroTypography.bodySmall.copyWith(
                     color: tokens.textSecondary,
                   ),
                 ),
-                const SizedBox(height: AuraDimensions.space2),
+                const SizedBox(height: VyroDimensions.space2),
                 Wrap(
-                  spacing: AuraDimensions.space2,
-                  runSpacing: AuraDimensions.space1,
+                  spacing: VyroDimensions.space2,
+                  runSpacing: VyroDimensions.space1,
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     Container(
@@ -93,7 +93,7 @@ class MediaPreviewCard extends StatelessWidget {
                       ),
                       child: Text(
                         metadata.platform,
-                        style: AuraTypography.bodySmall.copyWith(
+                        style: VyroTypography.bodySmall.copyWith(
                           color: tokens.primary,
                           fontSize: 10,
                           fontWeight: FontWeight.w700,
@@ -103,7 +103,7 @@ class MediaPreviewCard extends StatelessWidget {
                     if (metadata.duration != null)
                       Text(
                         Formatters.formatDuration(metadata.duration!),
-                        style: AuraTypography.metricSmall.copyWith(
+                        style: VyroTypography.metricSmall.copyWith(
                           color: tokens.textSecondary,
                         ),
                       ),
@@ -122,7 +122,7 @@ class MediaPreviewCard extends StatelessWidget {
                           const SizedBox(width: 5),
                           Text(
                             stageLabel,
-                            style: AuraTypography.bodySmall.copyWith(
+                            style: VyroTypography.bodySmall.copyWith(
                               color: tokens.primary,
                               fontSize: 11,
                               fontWeight: FontWeight.w600,
@@ -133,7 +133,7 @@ class MediaPreviewCard extends StatelessWidget {
                     else if (metadata.videoOptions.isNotEmpty)
                       Text(
                         '${metadata.videoOptions.length} formatos · ${metadata.audioOptions.length} audios',
-                        style: AuraTypography.bodySmall.copyWith(
+                        style: VyroTypography.bodySmall.copyWith(
                           color: tokens.textSecondary,
                           fontSize: 11,
                         ),
@@ -146,7 +146,7 @@ class MediaPreviewCard extends StatelessWidget {
           GestureDetector(
             onTap: onClear,
             child: Padding(
-              padding: const EdgeInsets.only(left: AuraDimensions.space2),
+              padding: const EdgeInsets.only(left: VyroDimensions.space2),
               child: Icon(
                 Icons.close_rounded,
                 size: 18,

@@ -3,12 +3,12 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
-import 'package:medias_download/core/services/share_intent_service.dart';
-import 'package:medias_download/core/utils/formatters.dart';
-import 'package:medias_download/features/downloader/data/datasources/generic_extractor.dart';
-import 'package:medias_download/features/downloader/data/datasources/youtube_extractor.dart';
-import 'package:medias_download/features/downloader/data/models/download_task.dart';
-import 'package:medias_download/features/downloader/domain/queue/download_queue_manager.dart';
+import 'package:vyro/core/services/share_intent_service.dart';
+import 'package:vyro/core/utils/formatters.dart';
+import 'package:vyro/features/downloader/data/datasources/generic_extractor.dart';
+import 'package:vyro/features/downloader/data/datasources/youtube_extractor.dart';
+import 'package:vyro/features/downloader/data/models/download_task.dart';
+import 'package:vyro/features/downloader/domain/queue/download_queue_manager.dart';
 
 void main() {
   group('1. URL Detection & Extraction Utilities Test', () {

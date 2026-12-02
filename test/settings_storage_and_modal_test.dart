@@ -2,13 +2,13 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:medias_download/core/services/settings_service.dart';
-import 'package:medias_download/core/services/storage_service.dart';
-import 'package:medias_download/core/services/task_persistence_service.dart';
-import 'package:medias_download/features/downloader/data/datasources/youtube_extractor.dart';
-import 'package:medias_download/features/downloader/data/models/download_task.dart';
-import 'package:medias_download/features/downloader/data/models/media_metadata.dart';
-import 'package:medias_download/features/share_modal/presentation/screens/share_modal_screen.dart';
+import 'package:vyro/core/services/settings_service.dart';
+import 'package:vyro/core/services/storage_service.dart';
+import 'package:vyro/core/services/task_persistence_service.dart';
+import 'package:vyro/features/downloader/data/datasources/youtube_extractor.dart';
+import 'package:vyro/features/downloader/data/models/download_task.dart';
+import 'package:vyro/features/downloader/data/models/media_metadata.dart';
+import 'package:vyro/features/share_modal/presentation/screens/share_modal_screen.dart';
 
 class _FakeYoutubeExtractor extends YoutubeExtractor {
   final MediaMetadata metadata;

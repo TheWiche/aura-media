@@ -1,11 +1,11 @@
 // ignore_for_file: avoid_print
 import 'dart:async';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:medias_download/features/downloader/data/datasources/generic_extractor.dart';
-import 'package:medias_download/features/downloader/data/datasources/youtube_extractor.dart';
-import 'package:medias_download/features/downloader/data/models/download_task.dart';
-import 'package:medias_download/features/downloader/data/models/media_metadata.dart';
-import 'package:medias_download/features/downloader/domain/queue/download_queue_manager.dart';
+import 'package:vyro/features/downloader/data/datasources/generic_extractor.dart';
+import 'package:vyro/features/downloader/data/datasources/youtube_extractor.dart';
+import 'package:vyro/features/downloader/data/models/download_task.dart';
+import 'package:vyro/features/downloader/data/models/media_metadata.dart';
+import 'package:vyro/features/downloader/domain/queue/download_queue_manager.dart';
 import 'package:youtube_explode_dart/youtube_explode_dart.dart' hide VideoQuality;
 
 void main() {

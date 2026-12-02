@@ -1,5 +1,5 @@
-name: medias_download
-description: "A new Flutter project."
+name: vyro
+description: "VYRO — Find it. Save it. Play it."
 # The following line prevents the package from being accidentally published to
 # pub.dev using `flutter pub publish`. This is preferred for private packages.
 publish_to: 'none' # Remove this line if you wish to publish to pub.dev
@@ -16,7 +16,7 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
 # In Windows, build-name is used as the major, minor, and patch parts
 # of the product and file versions while build-number is used as the build suffix.
-version: 1.7.0+17
+version: 2.0.0+18
 
 environment:
   sdk: ^3.12.2
@@ -66,8 +66,8 @@ flutter_launcher_icons:
   android: true
   ios: true
   image_path: "assets/icon/app_icon.png"
-  adaptive_icon_background: "#101210"
-  adaptive_icon_foreground: "assets/icon/aura_adaptive_foreground.png"
+  adaptive_icon_background: "#0C1117"
+  adaptive_icon_foreground: "assets/icon/vyro_adaptive_foreground.png"
   adaptive_icon_foreground_inset: 12
   min_sdk_android: 21
 

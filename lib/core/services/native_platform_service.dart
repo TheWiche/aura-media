@@ -20,7 +20,7 @@ class NativePlatformService {
   NativePlatformService._();
   static final NativePlatformService instance = NativePlatformService._();
 
-  static const MethodChannel _channel = MethodChannel('com.mediasdownload/native');
+  static const MethodChannel _channel = MethodChannel('com.vyro.app/native');
 
   void Function(String sharedText)? _onNewShareCallback;
   void Function(String url)? _onNewOpenMainUrlCallback;

@@ -3,24 +3,30 @@ import 'package:intl/intl.dart';
 import 'package:open_filex/open_filex.dart';
 import 'package:share_plus/share_plus.dart';
 import '../../../../core/services/media_opener_service.dart';
-import '../../../../core/theme/aura_colors.dart';
-import '../../../../core/theme/aura_dimensions.dart';
-import '../../../../core/theme/aura_typography.dart';
+import '../../../../core/theme/vyro_colors.dart';
+import '../../../../core/theme/vyro_dimensions.dart';
+import '../../../../core/theme/vyro_typography.dart';
 import '../../../../core/utils/formatters.dart';
-import '../../../../shared/widgets/aura_card.dart';
+import '../../../../shared/widgets/vyro_card.dart';
 import '../../data/models/download_task.dart';
 
 class CompletedTaskCard extends StatelessWidget {
   final DownloadTask task;
   final void Function(bool deletePhysicalFile) onRemove;
+  final VoidCallback? onPlay;
 
   const CompletedTaskCard({
     super.key,
     required this.task,
     required this.onRemove,
+    this.onPlay,
   });
 
   Future<void> _openFile(BuildContext context) async {
+    if (onPlay != null) {
+      onPlay!();
+      return;
+    }
     if (task.savedPath == null) return;
     try {
       final result = await MediaOpenerService.openFile(
@@ -53,7 +59,7 @@ class CompletedTaskCard extends StatelessWidget {
 
   void _showDeleteDialog(BuildContext context) {
     bool deleteFromDisk = true;
-    final tokens = AuraThemeTokens.of(context);
+    final tokens = VyroThemeTokens.of(context);
 
     showDialog(
       context: context,
@@ -63,7 +69,7 @@ class CompletedTaskCard extends StatelessWidget {
             return AlertDialog(
               title: Text(
                 'Eliminar elemento',
-                style: AuraTypography.headingSmall
+                style: VyroTypography.headingSmall
                     .copyWith(color: tokens.textPrimary),
               ),
               content: Column(
@@ -72,15 +78,15 @@ class CompletedTaskCard extends StatelessWidget {
                 children: [
                   Text(
                     '¿Deseas eliminar "${task.title}" del historial?',
-                    style: AuraTypography.bodyMedium.copyWith(
+                    style: VyroTypography.bodyMedium.copyWith(
                       color: tokens.textSecondary,
                     ),
                   ),
-                  const SizedBox(height: AuraDimensions.space4),
+                  const SizedBox(height: VyroDimensions.space4),
                   InkWell(
                     onTap: () =>
                         setState(() => deleteFromDisk = !deleteFromDisk),
-                    borderRadius: AuraDimensions.radiusSmall,
+                    borderRadius: VyroDimensions.radiusSmall,
                     child: Row(
                       children: [
                         Checkbox(
@@ -92,7 +98,7 @@ class CompletedTaskCard extends StatelessWidget {
                         Expanded(
                           child: Text(
                             'Borrar archivo físico del disco',
-                            style: AuraTypography.bodyMedium
+                            style: VyroTypography.bodyMedium
                                 .copyWith(color: tokens.textPrimary),
                           ),
                         ),
@@ -106,17 +112,17 @@ class CompletedTaskCard extends StatelessWidget {
                   onPressed: () => Navigator.pop(ctx),
                   child: Text(
                     'Cancelar',
-                    style: AuraTypography.label
+                    style: VyroTypography.label
                         .copyWith(color: tokens.textSecondary),
                   ),
                 ),
                 ElevatedButton(
                   style: ElevatedButton.styleFrom(
                     backgroundColor: tokens.error,
-                    foregroundColor: AuraColors.white,
+                    foregroundColor: VyroColors.white,
                     minimumSize: const Size(110, 42),
                     shape: const RoundedRectangleBorder(
-                      borderRadius: AuraDimensions.radiusSmall,
+                      borderRadius: VyroDimensions.radiusSmall,
                     ),
                   ),
                   onPressed: () {
@@ -126,7 +132,7 @@ class CompletedTaskCard extends StatelessWidget {
                   child: Text(
                     'Eliminar',
                     style:
-                        AuraTypography.label.copyWith(color: AuraColors.white),
+                        VyroTypography.label.copyWith(color: VyroColors.white),
                   ),
                 ),
               ],
@@ -139,17 +145,16 @@ class CompletedTaskCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final tokens = AuraThemeTokens.of(context);
+    final tokens = VyroThemeTokens.of(context);
     final isAudio = task.mediaType == MediaType.audio;
-    final formatColor = isAudio ? tokens.audio : tokens.video;
 
     final dateFormat = DateFormat('dd/MM/yyyy HH:mm');
     final formattedDate = task.completedAt != null
         ? dateFormat.format(task.completedAt!)
         : 'Reciente';
 
-    return AuraCard(
-      padding: const EdgeInsets.all(AuraDimensions.space4),
+    return VyroCard(
+      padding: const EdgeInsets.all(VyroDimensions.space4),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -157,11 +162,11 @@ class CompletedTaskCard extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               ClipRRect(
-                borderRadius: AuraDimensions.radiusSmall,
+                borderRadius: VyroDimensions.radiusSmall,
                 child: Container(
-                  width: 56,
-                  height: 56,
-                  color: formatColor.withValues(alpha: 0.14),
+                  width: 52,
+                  height: 52,
+                  color: tokens.elevated,
                   child: task.thumbnailUrl != null
                       ? Image.network(
                           task.thumbnailUrl!,
@@ -169,21 +174,21 @@ class CompletedTaskCard extends StatelessWidget {
                           errorBuilder: (_, _, _) => Icon(
                             isAudio
                                 ? Icons.music_note_rounded
-                                : Icons.videocam_rounded,
-                            color: formatColor,
-                            size: 24,
+                                : Icons.videocam_outlined,
+                            color: tokens.primary,
+                            size: 22,
                           ),
                         )
                       : Icon(
                           isAudio
                               ? Icons.music_note_rounded
-                              : Icons.videocam_rounded,
-                          color: formatColor,
-                          size: 24,
+                              : Icons.videocam_outlined,
+                          color: tokens.primary,
+                          size: 22,
                         ),
                 ),
               ),
-              const SizedBox(width: AuraDimensions.space3),
+              const SizedBox(width: VyroDimensions.space3),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -192,14 +197,14 @@ class CompletedTaskCard extends StatelessWidget {
                       task.title,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: AuraTypography.label.copyWith(
+                      style: VyroTypography.label.copyWith(
                         fontSize: 15,
                         color: tokens.textPrimary,
                       ),
                     ),
-                    const SizedBox(height: AuraDimensions.space1),
+                    const SizedBox(height: VyroDimensions.space1),
                     Wrap(
-                      spacing: AuraDimensions.space2,
+                      spacing: VyroDimensions.space2,
                       crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
                         Container(
@@ -208,21 +213,21 @@ class CompletedTaskCard extends StatelessWidget {
                             vertical: 2,
                           ),
                           decoration: BoxDecoration(
-                            color: formatColor.withValues(alpha: 0.14),
+                            color: tokens.primary.withValues(alpha: 0.14),
                             borderRadius: BorderRadius.circular(6),
                           ),
                           child: Text(
                             task.fileExtension.toUpperCase(),
-                            style: AuraTypography.metricSmall.copyWith(
+                            style: VyroTypography.metricSmall.copyWith(
                               fontSize: 11,
-                              color: formatColor,
+                              color: tokens.primary,
                               fontWeight: FontWeight.w700,
                             ),
                           ),
                         ),
                         Text(
                           '${Formatters.formatBytes(task.downloadedBytes)} · $formattedDate',
-                          style: AuraTypography.metricSmall.copyWith(
+                          style: VyroTypography.metricSmall.copyWith(
                             color: tokens.textSecondary,
                           ),
                         ),
@@ -235,7 +240,7 @@ class CompletedTaskCard extends StatelessWidget {
                         task.specSummary!,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: AuraTypography.bodySmall.copyWith(
+                        style: VyroTypography.bodySmall.copyWith(
                           color: tokens.textSecondary,
                           fontSize: 11,
                         ),
@@ -246,18 +251,18 @@ class CompletedTaskCard extends StatelessWidget {
               ),
             ],
           ),
-          const SizedBox(height: AuraDimensions.space3),
-          Divider(height: 1, color: tokens.divider),
-          const SizedBox(height: AuraDimensions.space3),
+          const SizedBox(height: VyroDimensions.space3),
+          Divider(height: 1, color: tokens.border),
+          const SizedBox(height: VyroDimensions.space3),
           Row(
             children: [
               Expanded(
                 child: OutlinedButton(
                   style: OutlinedButton.styleFrom(
-                    minimumSize: const Size(0, 44),
-                    side: BorderSide(color: tokens.divider),
+                    minimumSize: const Size(0, 42),
+                    side: BorderSide(color: tokens.border),
                     shape: const RoundedRectangleBorder(
-                      borderRadius: AuraDimensions.radiusMedium,
+                      borderRadius: VyroDimensions.radiusMedium,
                     ),
                   ),
                   onPressed: () => _openFile(context),
@@ -268,28 +273,28 @@ class CompletedTaskCard extends StatelessWidget {
                       Icon(
                         Icons.play_arrow_rounded,
                         size: 18,
-                        color: formatColor,
+                        color: tokens.primary,
                       ),
                       const SizedBox(width: 6),
                       Text(
                         'Reproducir',
-                        style: AuraTypography.label
+                        style: VyroTypography.label
                             .copyWith(color: tokens.textPrimary),
                       ),
                     ],
                   ),
                 ),
               ),
-              const SizedBox(width: AuraDimensions.space2),
+              const SizedBox(width: VyroDimensions.space2),
               IconButton(
-                icon: Icon(Icons.share_rounded, color: tokens.primary, size: 20),
+                icon: Icon(Icons.share_outlined, color: tokens.textPrimary, size: 20),
                 onPressed: _shareFile,
                 tooltip: 'Compartir',
                 style: IconButton.styleFrom(
-                  minimumSize: const Size(44, 44),
-                  backgroundColor: tokens.primary.withValues(alpha: 0.12),
+                  minimumSize: const Size(42, 42),
+                  backgroundColor: tokens.elevated,
                   shape: const RoundedRectangleBorder(
-                    borderRadius: AuraDimensions.radiusMedium,
+                    borderRadius: VyroDimensions.radiusMedium,
                   ),
                 ),
               ),
@@ -303,10 +308,10 @@ class CompletedTaskCard extends StatelessWidget {
                 onPressed: () => _showDeleteDialog(context),
                 tooltip: 'Eliminar',
                 style: IconButton.styleFrom(
-                  minimumSize: const Size(44, 44),
+                  minimumSize: const Size(42, 42),
                   backgroundColor: tokens.error.withValues(alpha: 0.12),
                   shape: const RoundedRectangleBorder(
-                    borderRadius: AuraDimensions.radiusMedium,
+                    borderRadius: VyroDimensions.radiusMedium,
                   ),
                 ),
               ),

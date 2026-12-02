@@ -7,14 +7,14 @@ import '../../../../core/services/permission_service.dart';
 import '../../../../core/services/settings_service.dart';
 import '../../../../core/services/share_intent_service.dart';
 import '../../../../core/services/storage_service.dart';
-import '../../../../core/theme/aura_colors.dart';
-import '../../../../core/theme/aura_dimensions.dart';
-import '../../../../core/theme/aura_theme.dart';
-import '../../../../core/theme/aura_typography.dart';
+import '../../../../core/theme/vyro_colors.dart';
+import '../../../../core/theme/vyro_dimensions.dart';
+import '../../../../core/theme/vyro_theme.dart';
+import '../../../../core/theme/vyro_typography.dart';
 import '../../../../core/utils/formatters.dart';
-import '../../../../shared/widgets/aura_button.dart';
-import '../../../../shared/widgets/aura_format_selector.dart';
-import '../../../../shared/widgets/aura_logo.dart';
+import '../../../../shared/widgets/vyro_button.dart';
+import '../../../../shared/widgets/vyro_format_selector.dart';
+import '../../../../shared/widgets/vyro_logo.dart';
 import '../../../downloader/data/datasources/generic_extractor.dart';
 import '../../../downloader/data/datasources/youtube_extractor.dart';
 import '../../../downloader/data/models/download_task.dart';
@@ -28,19 +28,16 @@ class ShareModalApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final amoled = SettingsService.instance.getAmoledDark();
-    final accent = SettingsService.instance.getAccentPreset();
     final reduceAnimations = SettingsService.instance.getReduceAnimations();
 
     return MaterialApp(
-      title: 'Aura Descarga Rápida',
+      title: 'VYRO Descarga Rápida',
       debugShowCheckedModeBanner: false,
-      theme: AuraTheme.buildLight(
-        accent: accent,
+      theme: VyroTheme.buildLight(
         reduceAnimations: reduceAnimations,
       ).copyWith(scaffoldBackgroundColor: Colors.transparent),
-      darkTheme: AuraTheme.buildDark(
+      darkTheme: VyroTheme.buildDark(
         amoled: amoled,
-        accent: accent,
         reduceAnimations: reduceAnimations,
       ).copyWith(scaffoldBackgroundColor: Colors.transparent),
       themeMode: initialThemeMode,
@@ -97,8 +94,8 @@ class _ShareModalScreenState extends State<ShareModalScreen>
   VideoStreamOption? _selectedVideoOption;
   AudioStreamOption? _selectedAudioOption;
 
-  String _audioFolderLabel = 'Download/AuraMedia/Audio';
-  String _videoFolderLabel = 'Download/AuraMedia/Video';
+  String _audioFolderLabel = 'Download/VYRO/Audio';
+  String _videoFolderLabel = 'Download/VYRO/Video';
 
   Completer<MediaMetadata?>? _metadataCompleter;
   int _analysisGeneration = 0;
@@ -447,7 +444,7 @@ class _ShareModalScreenState extends State<ShareModalScreen>
 
   @override
   Widget build(BuildContext context) {
-    final tokens = AuraThemeTokens.of(context);
+    final tokens = VyroThemeTokens.of(context);
     final modalSurface = tokens.surface.withValues(alpha: 0.97);
     final maxModalHeight = MediaQuery.sizeOf(context).height * 0.92;
 
@@ -500,7 +497,7 @@ class _ShareModalScreenState extends State<ShareModalScreen>
                       padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
                       decoration: BoxDecoration(
                         color: modalSurface,
-                        borderRadius: AuraDimensions.radiusExtraLarge,
+                        borderRadius: VyroDimensions.radiusExtraLarge,
                         border: Border.all(color: tokens.divider, width: 1),
                       ),
                       child: _isAutoDownloading
@@ -514,23 +511,23 @@ class _ShareModalScreenState extends State<ShareModalScreen>
                                     width: 36,
                                     height: 4,
                                     margin: const EdgeInsets.only(
-                                        bottom: AuraDimensions.space3),
+                                        bottom: VyroDimensions.space3),
                                     decoration: BoxDecoration(
                                       color: tokens.divider,
-                                      borderRadius: AuraDimensions.radiusFull,
+                                      borderRadius: VyroDimensions.radiusFull,
                                     ),
                                   ),
                                 ),
 
                                 Row(
                                   children: [
-                                    const AuraLogo(size: 26),
-                                    const SizedBox(width: AuraDimensions.space2),
-                                    Expanded(
-                                      child: Text(
-                                        'Aura',
-                                        style: AuraTypography.headingSmall
-                                            .copyWith(color: tokens.textPrimary),
+                                    const Expanded(
+                                      child: Align(
+                                        alignment: Alignment.centerLeft,
+                                        child: VyroLogo(
+                                          size: 24,
+                                          showWordmark: true,
+                                        ),
                                       ),
                                     ),
                                     TextButton(
@@ -545,18 +542,18 @@ class _ShareModalScreenState extends State<ShareModalScreen>
                                       ),
                                       child: Text(
                                         'Abrir app',
-                                        style: AuraTypography.label.copyWith(
+                                        style: VyroTypography.label.copyWith(
                                           fontSize: 12,
                                           color: tokens.primary,
                                         ),
                                       ),
                                     ),
-                                    const SizedBox(width: AuraDimensions.space1),
+                                    const SizedBox(width: VyroDimensions.space1),
                                     IconButton(
                                       onPressed: _closeModal,
                                       icon: Icon(
                                         Icons.close_rounded,
-                                        size: AuraDimensions.smallIconSize,
+                                        size: VyroDimensions.smallIconSize,
                                         color: tokens.textSecondary,
                                       ),
                                       padding: EdgeInsets.zero,
@@ -568,7 +565,7 @@ class _ShareModalScreenState extends State<ShareModalScreen>
                                   ],
                                 ),
 
-                                const SizedBox(height: AuraDimensions.space3),
+                                const SizedBox(height: VyroDimensions.space3),
 
                                 Flexible(
                                   child: SingleChildScrollView(
@@ -588,9 +585,9 @@ class _ShareModalScreenState extends State<ShareModalScreen>
                                           _buildErrorBanner(tokens),
 
                                         const SizedBox(
-                                            height: AuraDimensions.space4),
+                                            height: VyroDimensions.space4),
 
-                                        AuraFormatSelector(
+                                        VyroFormatSelector(
                                           selectedMediaType:
                                               _selectedMediaType,
                                           selectedQuality: effectiveQuality,
@@ -648,15 +645,15 @@ class _ShareModalScreenState extends State<ShareModalScreen>
                                   ),
                                 ),
 
-                                const SizedBox(height: AuraDimensions.space4),
+                                const SizedBox(height: VyroDimensions.space4),
 
                                 if (_queuedSuccess)
                                   Container(
-                                    height: AuraDimensions.buttonHeight,
+                                    height: VyroDimensions.buttonHeight,
                                     decoration: BoxDecoration(
                                       color:
                                           tokens.audio.withValues(alpha: 0.16),
-                                      borderRadius: AuraDimensions.radiusMedium,
+                                      borderRadius: VyroDimensions.radiusMedium,
                                       border: Border.all(
                                         color:
                                             tokens.audio.withValues(alpha: 0.45),
@@ -672,10 +669,10 @@ class _ShareModalScreenState extends State<ShareModalScreen>
                                           size: 20,
                                         ),
                                         const SizedBox(
-                                            width: AuraDimensions.space2),
+                                            width: VyroDimensions.space2),
                                         Text(
                                           '¡Descarga iniciada en segundo plano!',
-                                          style: AuraTypography.button.copyWith(
+                                          style: VyroTypography.button.copyWith(
                                             color: tokens.audio,
                                             fontSize: 14,
                                           ),
@@ -684,7 +681,7 @@ class _ShareModalScreenState extends State<ShareModalScreen>
                                     ),
                                   )
                                 else
-                                  AuraButton(
+                                  VyroButton(
                                     label: _isSubmitting
                                         ? 'Preparando descarga...'
                                         : buttonLabel,
@@ -695,7 +692,7 @@ class _ShareModalScreenState extends State<ShareModalScreen>
                                         : _handleDownloadPressed,
                                   ),
 
-                                const SizedBox(height: AuraDimensions.space3),
+                                const SizedBox(height: VyroDimensions.space3),
 
                                 Row(
                                   mainAxisAlignment: MainAxisAlignment.center,
@@ -711,7 +708,7 @@ class _ShareModalScreenState extends State<ShareModalScreen>
                                         'Guardado local · $activeFolder',
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
-                                        style: AuraTypography.bodySmall.copyWith(
+                                        style: VyroTypography.bodySmall.copyWith(
                                           color: tokens.textSecondary,
                                         ),
                                       ),
@@ -731,9 +728,9 @@ class _ShareModalScreenState extends State<ShareModalScreen>
     );
   }
 
-  Widget _buildAutoDownloadingBanner(AuraThemeTokens tokens) {
+  Widget _buildAutoDownloadingBanner(VyroThemeTokens tokens) {
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: AuraDimensions.space3),
+      padding: const EdgeInsets.symmetric(vertical: VyroDimensions.space3),
       child: Row(
         children: [
           SizedBox(
@@ -744,13 +741,13 @@ class _ShareModalScreenState extends State<ShareModalScreen>
               color: tokens.primary,
             ),
           ),
-          const SizedBox(width: AuraDimensions.space3),
+          const SizedBox(width: VyroDimensions.space3),
           Expanded(
             child: Text(
               _queuedSuccess
                   ? '¡Descarga iniciada en segundo plano!'
                   : 'Iniciando descarga automática...',
-              style: AuraTypography.label.copyWith(
+              style: VyroTypography.label.copyWith(
                 fontSize: 14,
                 color: tokens.textPrimary,
               ),
@@ -761,7 +758,7 @@ class _ShareModalScreenState extends State<ShareModalScreen>
     );
   }
 
-  Widget _buildCompactPreview(MediaMetadata meta, AuraThemeTokens tokens) {
+  Widget _buildCompactPreview(MediaMetadata meta, VyroThemeTokens tokens) {
     final stageHint = switch (meta.analysisStage) {
       AnalysisStage.instant => 'Conectando...',
       AnalysisStage.basicInfo => 'Cargando calidades...',
@@ -773,13 +770,13 @@ class _ShareModalScreenState extends State<ShareModalScreen>
       padding: const EdgeInsets.all(10),
       decoration: BoxDecoration(
         color: tokens.card,
-        borderRadius: AuraDimensions.radiusLarge,
+        borderRadius: VyroDimensions.radiusLarge,
         border: Border.all(color: tokens.divider, width: 1),
       ),
       child: Row(
         children: [
           ClipRRect(
-            borderRadius: AuraDimensions.radiusMedium,
+            borderRadius: VyroDimensions.radiusMedium,
             child: Container(
               width: 72,
               height: 72,
@@ -801,7 +798,7 @@ class _ShareModalScreenState extends State<ShareModalScreen>
                     ),
             ),
           ),
-          const SizedBox(width: AuraDimensions.space3),
+          const SizedBox(width: VyroDimensions.space3),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -810,25 +807,25 @@ class _ShareModalScreenState extends State<ShareModalScreen>
                   meta.title,
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
-                  style: AuraTypography.headingSmall.copyWith(
+                  style: VyroTypography.headingSmall.copyWith(
                     fontSize: 15,
                     color: tokens.textPrimary,
                     height: 1.25,
                   ),
                 ),
-                const SizedBox(height: AuraDimensions.space1),
+                const SizedBox(height: VyroDimensions.space1),
                 Text(
                   meta.author,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: AuraTypography.bodySmall.copyWith(
+                  style: VyroTypography.bodySmall.copyWith(
                     color: tokens.textSecondary,
                   ),
                 ),
-                const SizedBox(height: AuraDimensions.space2),
+                const SizedBox(height: VyroDimensions.space2),
                 Wrap(
-                  spacing: AuraDimensions.space2,
-                  runSpacing: AuraDimensions.space1,
+                  spacing: VyroDimensions.space2,
+                  runSpacing: VyroDimensions.space1,
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     if (meta.duration != null)
@@ -843,7 +840,7 @@ class _ShareModalScreenState extends State<ShareModalScreen>
                           const SizedBox(width: 2),
                           Text(
                             Formatters.formatDuration(meta.duration!),
-                            style: AuraTypography.metricSmall.copyWith(
+                            style: VyroTypography.metricSmall.copyWith(
                               color: tokens.textSecondary,
                             ),
                           ),
@@ -860,7 +857,7 @@ class _ShareModalScreenState extends State<ShareModalScreen>
                       ),
                       child: Text(
                         meta.platform,
-                        style: AuraTypography.bodySmall.copyWith(
+                        style: VyroTypography.bodySmall.copyWith(
                           fontSize: 10,
                           fontWeight: FontWeight.w700,
                           color: tokens.primary,
@@ -882,7 +879,7 @@ class _ShareModalScreenState extends State<ShareModalScreen>
                           const SizedBox(width: 4),
                           Text(
                             stageHint,
-                            style: AuraTypography.bodySmall.copyWith(
+                            style: VyroTypography.bodySmall.copyWith(
                               fontSize: 10.5,
                               fontWeight: FontWeight.w600,
                               color: tokens.primary,
@@ -900,12 +897,12 @@ class _ShareModalScreenState extends State<ShareModalScreen>
     );
   }
 
-  Widget _buildLoadingPreview(AuraThemeTokens tokens) {
+  Widget _buildLoadingPreview(VyroThemeTokens tokens) {
     return Container(
-      padding: const EdgeInsets.all(AuraDimensions.space4),
+      padding: const EdgeInsets.all(VyroDimensions.space4),
       decoration: BoxDecoration(
         color: tokens.card,
-        borderRadius: AuraDimensions.radiusLarge,
+        borderRadius: VyroDimensions.radiusLarge,
         border: Border.all(color: tokens.divider, width: 1),
       ),
       child: Row(
@@ -918,11 +915,11 @@ class _ShareModalScreenState extends State<ShareModalScreen>
               color: tokens.primary,
             ),
           ),
-          const SizedBox(width: AuraDimensions.space3),
+          const SizedBox(width: VyroDimensions.space3),
           Expanded(
             child: Text(
               'Obteniendo detalles del enlace...',
-              style: AuraTypography.bodyMedium
+              style: VyroTypography.bodyMedium
                   .copyWith(color: tokens.textSecondary),
             ),
           ),
@@ -931,22 +928,22 @@ class _ShareModalScreenState extends State<ShareModalScreen>
     );
   }
 
-  Widget _buildErrorBanner(AuraThemeTokens tokens) {
+  Widget _buildErrorBanner(VyroThemeTokens tokens) {
     return Container(
-      padding: const EdgeInsets.all(AuraDimensions.space3),
+      padding: const EdgeInsets.all(VyroDimensions.space3),
       decoration: BoxDecoration(
         color: tokens.error.withValues(alpha: 0.1),
-        borderRadius: AuraDimensions.radiusMedium,
+        borderRadius: VyroDimensions.radiusMedium,
         border: Border.all(color: tokens.error.withValues(alpha: 0.3)),
       ),
       child: Row(
         children: [
           Icon(Icons.error_outline_rounded, color: tokens.error, size: 18),
-          const SizedBox(width: AuraDimensions.space2),
+          const SizedBox(width: VyroDimensions.space2),
           Expanded(
             child: Text(
               _error!,
-              style: AuraTypography.bodySmall.copyWith(
+              style: VyroTypography.bodySmall.copyWith(
                 color: tokens.error,
                 height: 1.35,
               ),
@@ -957,7 +954,7 @@ class _ShareModalScreenState extends State<ShareModalScreen>
               onPressed: () => _fetchMetadata(_resolvedUrl!),
               child: Text(
                 'Reintentar',
-                style: AuraTypography.label.copyWith(
+                style: VyroTypography.label.copyWith(
                   fontSize: 12,
                   color: tokens.primary,
                 ),

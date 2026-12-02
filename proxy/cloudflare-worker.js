@@ -1,5 +1,5 @@
 /**
- * Aura Music Recognition Proxy — Cloudflare Worker
+ * VYRO Music Recognition Proxy — Cloudflare Worker
  *
  * Keeps your RapidAPI key completely off the Android APK.
  * Primary:  shazam-api-free.p.rapidapi.com/shazam/recognize/ (100/day free)
@@ -21,7 +21,7 @@ const APIDOJO_HOST = 'shazam.p.rapidapi.com';
 export default {
   async fetch(request, env) {
     if (request.method === 'GET') {
-      return jsonResponse({ ok: true, service: 'aura-shazam-proxy' }, 200);
+      return jsonResponse({ ok: true, service: 'vyro-shazam-proxy' }, 200);
     }
 
     if (request.method !== 'POST') {

@@ -3,7 +3,7 @@ import 'package:flutter/services.dart';
 
 class AudioExtractorService {
   static const MethodChannel _channel =
-      MethodChannel('com.mediasdownload/audio_extractor');
+      MethodChannel('com.vyro.app/audio_extractor');
 
   /// Extracts/remuxes the audio track from [inputPath] into a clean seekable container at [outputPath].
   /// Returns `true` if extraction succeeded, `false` otherwise.

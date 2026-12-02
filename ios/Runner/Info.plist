@@ -7,7 +7,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
-	<string>Aura</string>
+	<string>VYRO</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -15,7 +15,7 @@
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>aura</string>
+	<string>vyro</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
@@ -77,11 +77,11 @@
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Aura necesita acceso al micrófono para escuchar e identificar canciones cercanas.</string>
+	<string>VYRO necesita acceso al micrófono para escuchar e identificar canciones cercanas.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>Aura necesita acceso para guardar videos y audios descargados en tu galería.</string>
+	<string>VYRO necesita acceso para guardar videos y audios descargados en tu galería.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
-	<string>Aura necesita permiso para guardar archivos de medios en tu galería.</string>
+	<string>VYRO necesita permiso para guardar archivos de medios en tu galería.</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsArbitraryLoads</key>

@@ -84,7 +84,7 @@ class StorageService {
         await dir.create(recursive: true);
       }
       final probe = File(
-        '${dir.path}/.aura_write_test_${DateTime.now().millisecondsSinceEpoch}',
+        '${dir.path}/.vyro_write_test_${DateTime.now().millisecondsSinceEpoch}',
       );
       await probe.writeAsString('ok', flush: true);
       if (await probe.exists()) {

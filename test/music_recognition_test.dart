@@ -11,18 +11,18 @@ import 'package:http/testing.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import 'package:medias_download/core/services/settings_service.dart';
-import 'package:medias_download/core/theme/aura_theme.dart';
-import 'package:medias_download/features/downloader/data/datasources/youtube_extractor.dart';
-import 'package:medias_download/features/downloader/data/models/media_metadata.dart';
-import 'package:medias_download/features/downloader/domain/queue/download_queue_manager.dart';
-import 'package:medias_download/features/downloader/presentation/bloc/download_bloc.dart';
-import 'package:medias_download/features/downloader/presentation/screens/home_tab.dart';
-import 'package:medias_download/features/music_recognition/data/datasources/audio_capture_service.dart';
-import 'package:medias_download/features/music_recognition/data/datasources/shazam_recognition_service.dart';
-import 'package:medias_download/features/music_recognition/data/models/recognized_track.dart';
-import 'package:medias_download/features/music_recognition/presentation/bloc/music_recognition_cubit.dart';
-import 'package:medias_download/features/settings/presentation/screens/settings_tab.dart';
+import 'package:vyro/core/services/settings_service.dart';
+import 'package:vyro/core/theme/vyro_theme.dart';
+import 'package:vyro/features/downloader/data/datasources/youtube_extractor.dart';
+import 'package:vyro/features/downloader/data/models/media_metadata.dart';
+import 'package:vyro/features/downloader/domain/queue/download_queue_manager.dart';
+import 'package:vyro/features/downloader/presentation/bloc/download_bloc.dart';
+import 'package:vyro/features/downloader/presentation/screens/home_tab.dart';
+import 'package:vyro/features/music_recognition/data/datasources/audio_capture_service.dart';
+import 'package:vyro/features/music_recognition/data/datasources/shazam_recognition_service.dart';
+import 'package:vyro/features/music_recognition/data/models/recognized_track.dart';
+import 'package:vyro/features/music_recognition/presentation/bloc/music_recognition_cubit.dart';
+import 'package:vyro/features/settings/presentation/screens/settings_tab.dart';
 
 Uint8List _generateTonePcm({
   int sampleRate = 44100,
@@ -682,7 +682,7 @@ void main() {
             BlocProvider<MusicRecognitionCubit>(create: (_) => cubit),
           ],
           child: MaterialApp(
-            theme: AuraTheme.buildDark(),
+            theme: VyroTheme.buildDark(),
             home: Scaffold(
               body: HomeTab(onNavigateToQueue: () {}),
             ),
@@ -691,14 +691,14 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('Escuchar'), findsOneWidget);
+      expect(find.text('Escuchar ahora'), findsOneWidget);
       expect(find.text('Analizar enlace'), findsOneWidget);
 
-      await tester.tap(find.text('Escuchar'));
+      await tester.tap(find.text('Escuchar ahora'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 200));
 
-      expect(find.text('Identificar canción'), findsOneWidget);
+      expect(find.text('Escuchando...'), findsOneWidget);
       expect(find.textContaining('consultas este mes'), findsNothing);
       expect(cubit.state.status, RecognitionStatus.recording);
 
@@ -712,12 +712,13 @@ void main() {
       );
       await tester.pump();
 
-      expect(find.text('Midnight City'), findsOneWidget);
-      expect(find.text('Usar en descargador'), findsOneWidget);
+      expect(find.text('Midnight City'), findsWidgets);
+      expect(find.text('Descargar · MP3'), findsOneWidget);
+      expect(find.text('Ver formatos'), findsOneWidget);
 
-      // Tap "Usar en descargador" to close the sheet cleanly and verify URL
-      await tester.ensureVisible(find.text('Usar en descargador'));
-      await tester.tap(find.text('Usar en descargador'));
+      // Tap "Ver formatos" to close the sheet cleanly and inspect HomeTab options
+      await tester.ensureVisible(find.text('Ver formatos'));
+      await tester.tap(find.text('Ver formatos'));
       await tester.pump();
       await tester.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 50)),
@@ -737,7 +738,7 @@ void main() {
 
       await tester.pumpWidget(
         MaterialApp(
-          theme: AuraTheme.buildDark(),
+          theme: VyroTheme.buildDark(),
           home: Scaffold(
             body: SettingsTab(
               currentThemeMode: ThemeMode.dark,
@@ -756,7 +757,7 @@ void main() {
       expect(find.text('Motor ShazamAPI'), findsOneWidget);
       expect(find.text('RapidAPI Key (ShazamAPI)'), findsOneWidget);
       expect(find.text('Configurada · ••••efgh'), findsOneWidget);
-      expect(find.text('Consultas este mes'), findsOneWidget);
+      expect(find.text('Consultas este mes'), findsNothing);
     });
   });
 }

@@ -21,8 +21,8 @@
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"/>
 
     <application
-        android:label="Aura"
-        android:name=".AuraApplication"
+        android:label="VYRO"
+        android:name=".VyroApplication"
         android:icon="@mipmap/ic_launcher"
         android:requestLegacyExternalStorage="true"
         android:usesCleartextTraffic="true">
@@ -53,7 +53,7 @@
             android:name=".ShareModalActivity"
             android:exported="true"
             android:launchMode="singleTask"
-            android:taskAffinity="com.mediasdownload.medias_download.share"
+            android:taskAffinity="com.vyro.app.share"
             android:excludeFromRecents="true"
             android:theme="@style/ShareModalTheme"
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
@@ -88,24 +88,24 @@
         <!-- FileProvider for launching specific media players -->
         <provider
             android:name="androidx.core.content.FileProvider"
-            android:authorities="${applicationId}.aura.fileprovider"
+            android:authorities="${applicationId}.vyro.fileprovider"
             android:exported="false"
             android:grantUriPermissions="true">
             <meta-data
                 android:name="android.support.FILE_PROVIDER_PATHS"
-                android:resource="@xml/aura_file_paths" />
+                android:resource="@xml/vyro_file_paths" />
         </provider>
         <!-- Android Home Screen Quick Actions Widget -->
         <receiver
-            android:name=".AuraQuickWidgetProvider"
+            android:name=".VyroQuickWidgetProvider"
             android:exported="true"
-            android:label="Aura Acciones Rápidas">
+            android:label="VYRO Acciones Rápidas">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
-                android:resource="@xml/aura_quick_widget_info" />
+                android:resource="@xml/vyro_quick_widget_info" />
         </receiver>
     </application>
     <!-- Required to query activities that can process text and installed audio/video players -->

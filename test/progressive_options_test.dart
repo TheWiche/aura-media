@@ -1,12 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:medias_download/core/services/settings_service.dart';
-import 'package:medias_download/core/theme/aura_theme.dart';
-import 'package:medias_download/features/downloader/data/datasources/youtube_extractor.dart';
-import 'package:medias_download/features/downloader/data/models/download_task.dart';
-import 'package:medias_download/features/downloader/data/models/media_metadata.dart';
-import 'package:medias_download/features/share_modal/presentation/screens/share_modal_screen.dart';
-import 'package:medias_download/shared/widgets/aura_format_selector.dart';
+import 'package:vyro/core/services/settings_service.dart';
+import 'package:vyro/core/theme/vyro_theme.dart';
+import 'package:vyro/features/downloader/data/datasources/youtube_extractor.dart';
+import 'package:vyro/features/downloader/data/models/download_task.dart';
+import 'package:vyro/features/downloader/data/models/media_metadata.dart';
+import 'package:vyro/features/share_modal/presentation/screens/share_modal_screen.dart';
+import 'package:vyro/shared/widgets/vyro_format_selector.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class _StagedYoutubeExtractor extends YoutubeExtractor {
@@ -281,7 +281,7 @@ void main() {
 
       await tester.pumpWidget(
         MaterialApp(
-          theme: AuraTheme.dark,
+          theme: VyroTheme.dark,
           home: ShareModalScreen(
             initialSharedText: 'https://www.youtube.com/watch?v=aqz-KE-bpKQ',
             youtubeExtractor: extractor,
@@ -333,7 +333,7 @@ void main() {
     });
   });
 
-  group('AuraFormatSelector Multi-Format UI', () {
+  group('VyroFormatSelector Multi-Format UI', () {
     testWidgets('Renders Audio formats & bitrates and Video resolutions & codecs',
         (tester) async {
       MediaType mediaType = MediaType.audio;
@@ -399,12 +399,12 @@ void main() {
 
       await tester.pumpWidget(
         MaterialApp(
-          theme: AuraTheme.dark,
+          theme: VyroTheme.dark,
           home: Scaffold(
             body: SingleChildScrollView(
               child: StatefulBuilder(
                 builder: (context, setState) {
-                  return AuraFormatSelector(
+                  return VyroFormatSelector(
                     selectedMediaType: mediaType,
                     selectedQuality: quality,
                     availableQualities: const [

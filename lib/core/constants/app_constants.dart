@@ -1,36 +1,36 @@
-/// AppConstants — Aura Media
+/// AppConstants — VYRO
 class AppConstants {
-  static const String appName = 'Aura';
-  static const String appFullName = 'Aura Media';
-  static const String appTagline = 'Download. Listen. Watch.';
+  static const String appName = 'VYRO';
+  static const String appFullName = 'VYRO';
+  static const String appTagline = 'FIND IT. SAVE IT. PLAY IT.';
   static const int defaultMaxConcurrentDownloads = 2;
 
   // Notification Channel Constants
-  static const String downloadChannelId = 'aura_download_progress_channel';
-  static const String downloadChannelName = 'Download Progress';
+  static const String downloadChannelId = 'vyro_download_progress_channel';
+  static const String downloadChannelName = 'Progreso de descargas';
   static const String downloadChannelDesc =
-      'Real-time download progress notifications';
+      'Notificaciones en tiempo real del progreso de descarga';
 
-  static const String completeChannelId = 'aura_download_complete_channel';
-  static const String completeChannelName = 'Download Complete';
+  static const String completeChannelId = 'vyro_download_complete_channel';
+  static const String completeChannelName = 'Descargas completadas';
   static const String completeChannelDesc =
-      'Notifications when downloads finish or fail';
+      'Notificaciones cuando una descarga finaliza o falla';
 
   // Foreground Task
   static const String foregroundNotificationTitle =
-      'Aura ejecutándose en segundo plano';
+      'VYRO ejecutándose en segundo plano';
   static const String foregroundNotificationBody =
       'Gestionando descargas activas';
 
   // Download folder names
-  static const String appDownloadFolderName = 'AuraMedia';
+  static const String appDownloadFolderName = 'VYRO';
+  static const String legacyDownloadFolderName = 'AuraMedia';
   static const String defaultAudioSubfolder = 'Audio';
   static const String defaultVideoSubfolder = 'Video';
 
   // SharedPreferences keys
   static const String prefThemeMode = 'pref_theme_mode';
   static const String prefAmoledDark = 'pref_amoled_dark';
-  static const String prefAccentPreset = 'pref_accent_preset';
   static const String prefReduceAnimations = 'pref_reduce_animations';
   static const String prefAudioPlayerPackage = 'pref_audio_player_package';
   static const String prefAudioPlayerName = 'pref_audio_player_name';
@@ -54,10 +54,14 @@ class AppConstants {
       'pref_max_concurrent_downloads';
   static const String prefSaveDownloadHistory = 'pref_save_download_history';
 
-  // Task persistence & IPC keys
+  // Task persistence & IPC keys (kept backward-compatible so existing history survives upgrade)
   static const String prefTasksHistory = 'aura_download_tasks_v1';
   static const String prefPendingEnqueueTasks = 'aura_pending_enqueue_tasks_v1';
   static const String prefPendingMainOpenUrl = 'aura_pending_main_open_url';
+
+  // Internal music player library prefs
+  static const String prefFavoriteTrackPaths = 'pref_vyro_favorite_tracks_v1';
+  static const String prefRecentTrackPaths = 'pref_vyro_recent_tracks_v1';
 
   // Music recognition (Shazam) keys
   static const String prefShazamProvider = 'pref_shazam_provider';

@@ -1,24 +1,32 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import '../../../../core/services/permission_service.dart';
 import '../../../../core/services/settings_service.dart';
-import '../../../../core/theme/aura_colors.dart';
-import '../../../../core/theme/aura_dimensions.dart';
-import '../../../../core/theme/aura_typography.dart';
-import '../../../../shared/widgets/aura_button.dart';
-import '../../../../shared/widgets/aura_card.dart';
+import '../../../../core/theme/vyro_colors.dart';
+import '../../../../core/theme/vyro_dimensions.dart';
+import '../../../../core/theme/vyro_typography.dart';
+import '../../../../shared/widgets/vyro_button.dart';
+import '../../../../shared/widgets/vyro_card.dart';
 import '../../data/models/recognized_track.dart';
 import '../bloc/music_recognition_cubit.dart';
 import '../bloc/music_recognition_state.dart';
 
+/// VYRO Music Recognition Sheet — obsidian surface, focused Mint Pulse ring
+/// during listening, clean song match actions ("Descargar · [fmt]" + "Ver formatos").
 class MusicRecognitionSheet extends StatefulWidget {
   final ValueChanged<RecognizedTrack> onUseTrackUrl;
+  final Future<void> Function(RecognizedTrack track)? onQuickDownloadTrack;
   final VoidCallback? onOpenSettings;
+  final bool autoStart;
 
   const MusicRecognitionSheet({
     super.key,
     required this.onUseTrackUrl,
+    this.onQuickDownloadTrack,
     this.onOpenSettings,
+    this.autoStart = true,
   });
 
   @override
@@ -36,18 +44,19 @@ class _MusicRecognitionSheetState extends State<MusicRecognitionSheet>
     super.initState();
     _pulseController = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 1400),
-    );
-  }
+      duration: const Duration(milliseconds: 1100),
+    )..repeat(reverse: true);
 
-  void _syncPulseAnimation(RecognitionStatus status, bool reduceAnimations) {
-    if (status == RecognitionStatus.recording && !reduceAnimations) {
-      if (!_pulseController.isAnimating) {
-        _pulseController.repeat(reverse: true);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final cubit = context.read<MusicRecognitionCubit>();
+      final st = cubit.state.status;
+      if (widget.autoStart &&
+          st != RecognitionStatus.recording &&
+          st != RecognitionStatus.analyzing) {
+        cubit.startListening();
       }
-    } else if (_pulseController.isAnimating) {
-      _pulseController.stop();
-    }
+    });
   }
 
   @override
@@ -60,340 +69,208 @@ class _MusicRecognitionSheetState extends State<MusicRecognitionSheet>
   Future<void> _saveQuickApiKey() async {
     final key = _quickKeyController.text.trim();
     if (key.isEmpty) return;
+    await SettingsService.instance.setShazamProvider(
+      ShazamApiProvider.rapidApiShazamFree,
+    );
     await SettingsService.instance.setShazamApiKey(key);
-    _quickKeyController.clear();
     if (!mounted) return;
-    await context.read<MusicRecognitionCubit>().startListening();
+    context.read<MusicRecognitionCubit>().startListening();
   }
 
   @override
   Widget build(BuildContext context) {
-    final tokens = AuraThemeTokens.of(context);
-    final bottomInset = MediaQuery.of(context).viewInsets.bottom;
+    final tokens = VyroThemeTokens.of(context);
+    final bottomPadding = MediaQuery.of(context).viewInsets.bottom +
+        MediaQuery.of(context).padding.bottom;
 
-    return SafeArea(
-      top: false,
-      child: Padding(
-        padding: EdgeInsets.fromLTRB(
-          AuraDimensions.space5,
-          AuraDimensions.space3,
-          AuraDimensions.space5,
-          AuraDimensions.space5 + bottomInset,
-        ),
-        child: BlocBuilder<MusicRecognitionCubit, MusicRecognitionState>(
-          builder: (context, state) {
-            _syncPulseAnimation(state.status, tokens.reduceAnimations);
-            return SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Center(
-                    child: Container(
-                      width: 42,
-                      height: 4,
-                      decoration: BoxDecoration(
-                        color: tokens.divider,
-                        borderRadius: AuraDimensions.radiusFull,
+    return Container(
+      decoration: BoxDecoration(
+        color: tokens.background,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+        border: Border(top: BorderSide(color: tokens.border)),
+      ),
+      padding: EdgeInsets.fromLTRB(24, 14, 24, 24 + bottomPadding),
+      child: BlocBuilder<MusicRecognitionCubit, MusicRecognitionState>(
+        builder: (context, state) {
+          final isListeningView = state.status == RecognitionStatus.recording ||
+              state.status == RecognitionStatus.analyzing ||
+              state.status == RecognitionStatus.idle;
+
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Center(
+                child: Container(
+                  width: 38,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: tokens.border,
+                    borderRadius: VyroDimensions.radiusFull,
+                  ),
+                ),
+              ),
+              if (!isListeningView) ...[
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'Reconocimiento musical',
+                        style: VyroTypography.headingSmall.copyWith(
+                          color: tokens.textPrimary,
+                        ),
                       ),
                     ),
-                  ),
-                  const SizedBox(height: AuraDimensions.space4),
-                  _buildHeader(context, tokens, state),
-                  const SizedBox(height: AuraDimensions.space5),
-                  switch (state.status) {
-                    RecognitionStatus.idle =>
-                      _buildIdleView(context, tokens, state),
-                    RecognitionStatus.recording =>
-                      _buildRecordingView(context, tokens, state),
-                    RecognitionStatus.analyzing =>
-                      _buildAnalyzingView(context, tokens, state),
-                    RecognitionStatus.success =>
-                      _buildSuccessView(context, tokens, state),
-                    RecognitionStatus.error =>
-                      _buildErrorView(context, tokens, state),
-                  },
-                  if (state.history.isNotEmpty &&
-                      (state.status == RecognitionStatus.idle ||
-                          state.status == RecognitionStatus.error)) ...[
-                    const SizedBox(height: AuraDimensions.space5),
-                    _buildRecentHistory(context, tokens, state),
+                    IconButton(
+                      onPressed: () => Navigator.of(context).pop(),
+                      visualDensity: VisualDensity.compact,
+                      icon: Icon(
+                        Icons.close_rounded,
+                        color: tokens.textSecondary,
+                      ),
+                    ),
                   ],
-                ],
-              ),
-            );
-          },
-        ),
+                ),
+              ],
+              const SizedBox(height: 16),
+
+              if (state.status == RecognitionStatus.idle ||
+                  state.status == RecognitionStatus.recording ||
+                  state.status == RecognitionStatus.analyzing)
+                _buildListeningView(context, tokens, state)
+              else if (state.status == RecognitionStatus.success &&
+                  state.recognizedTrack != null)
+                _buildSuccessView(
+                  context,
+                  tokens,
+                  state.recognizedTrack!,
+                  state,
+                )
+              else
+                _buildErrorView(context, tokens, state),
+
+              if (state.history.isNotEmpty &&
+                  state.status != RecognitionStatus.recording &&
+                  state.status != RecognitionStatus.analyzing) ...[
+                const SizedBox(height: 20),
+                _buildRecentHistory(context, tokens, state),
+              ],
+            ],
+          );
+        },
       ),
     );
   }
 
-  Widget _buildHeader(
+  Widget _buildListeningView(
     BuildContext context,
-    AuraThemeTokens tokens,
+    VyroThemeTokens tokens,
     MusicRecognitionState state,
   ) {
-    return Row(
-      children: [
-        Container(
-          width: 40,
-          height: 40,
-          decoration: BoxDecoration(
-            color: tokens.primary.withValues(alpha: 0.14),
-            borderRadius: AuraDimensions.radiusMedium,
-          ),
-          child: Icon(
-            Icons.graphic_eq_rounded,
-            color: tokens.primary,
-            size: 22,
-          ),
-        ),
-        const SizedBox(width: AuraDimensions.space3),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Identificar canción',
-                style: AuraTypography.headingSmall.copyWith(
-                  color: tokens.textPrimary,
-                ),
-              ),
-              Text(
-                'Escucha la música que suena a tu alrededor',
-                style: AuraTypography.bodySmall.copyWith(
-                  color: tokens.textSecondary,
-                  fontSize: 12,
-                ),
-              ),
-            ],
-          ),
-        ),
-        IconButton(
-          tooltip: 'Cerrar',
-          onPressed: () {
-            if (state.status == RecognitionStatus.recording) {
-              context.read<MusicRecognitionCubit>().cancelListening();
-            }
-            Navigator.of(context).pop();
-          },
-          icon: Icon(Icons.close_rounded, color: tokens.textSecondary),
-        ),
-      ],
-    );
-  }
+    final isAnalyzing = state.status == RecognitionStatus.analyzing;
+    final amp = state.currentAmplitude;
 
-  Widget _buildIdleView(
-    BuildContext context,
-    AuraThemeTokens tokens,
-    MusicRecognitionState state,
-  ) {
-    return Column(
-      children: [
-        GestureDetector(
-          onTap: () => context.read<MusicRecognitionCubit>().startListening(),
-          child: Container(
-            width: 112,
-            height: 112,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: tokens.primary.withValues(alpha: 0.14),
-              border: Border.all(
-                color: tokens.primary.withValues(alpha: 0.45),
-                width: 2,
-              ),
-            ),
-            child: Icon(
-              Icons.mic_rounded,
-              color: tokens.primary,
-              size: 46,
-            ),
-          ),
-        ),
-        const SizedBox(height: AuraDimensions.space4),
-        Text(
-          'Toca para escuchar la música cercana',
-          textAlign: TextAlign.center,
-          style: AuraTypography.label.copyWith(
-            fontSize: 16,
-            color: tokens.textPrimary,
-          ),
-        ),
-        const SizedBox(height: AuraDimensions.space1),
-        Text(
-          'Grabaremos un fragmento corto para encontrar la canción y enviarla directo al descargador.',
-          textAlign: TextAlign.center,
-          style: AuraTypography.bodySmall.copyWith(
-            color: tokens.textSecondary,
-            height: 1.4,
-          ),
-        ),
-        const SizedBox(height: AuraDimensions.space5),
-        AuraButton(
-          label: 'Escuchar ahora',
-          icon: Icons.mic_rounded,
-          onPressed: () =>
-              context.read<MusicRecognitionCubit>().startListening(),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildRecordingView(
-    BuildContext context,
-    AuraThemeTokens tokens,
-    MusicRecognitionState state,
-  ) {
-    final bars = state.waveformSamples.isEmpty
-        ? List<double>.filled(24, 0.12)
-        : state.waveformSamples;
-
-    return Column(
-      children: [
-        AnimatedBuilder(
-          animation: _pulseController,
-          builder: (context, child) {
-            final pulseScale = tokens.reduceAnimations
-                ? 1.0
-                : 1.0 + (_pulseController.value * 0.12) + (state.currentAmplitude * 0.16);
-            return Stack(
-              alignment: Alignment.center,
-              children: [
-                Transform.scale(
-                  scale: pulseScale,
-                  child: Container(
-                    width: 116,
-                    height: 116,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: tokens.primary.withValues(alpha: 0.12),
-                      border: Border.all(
-                        color: tokens.primary.withValues(alpha: 0.35),
-                        width: 2,
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 12),
+      child: Column(
+        children: [
+          AnimatedBuilder(
+            animation: _pulseController,
+            builder: (context, _) {
+              final pulse = tokens.reduceAnimations
+                  ? 0.0
+                  : _pulseController.value * 0.10 + (amp * 0.14);
+              return Transform.scale(
+                scale: 1.0 + pulse,
+                child: Container(
+                  width: 146,
+                  height: 146,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    border: Border.all(
+                      color: tokens.primary,
+                      width: 3,
+                    ),
+                    color: tokens.surface,
+                  ),
+                  child: Center(
+                    child: Container(
+                      width: 108,
+                      height: 108,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: tokens.elevated,
+                      ),
+                      child: Center(
+                        child: isAnalyzing
+                            ? SizedBox(
+                                width: 32,
+                                height: 32,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 3,
+                                  color: tokens.primary,
+                                ),
+                              )
+                            : _MinimalBars(
+                                amplitude: amp,
+                                color: tokens.primary,
+                              ),
                       ),
                     ),
                   ),
                 ),
-                Container(
-                  width: 86,
-                  height: 86,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: tokens.primary,
-                  ),
-                  child: Icon(
-                    Icons.mic_rounded,
-                    color: tokens.onPrimary,
-                    size: 40,
-                  ),
-                ),
-              ],
-            );
-          },
-        ),
-        const SizedBox(height: AuraDimensions.space4),
-        Text(
-          'Escuchando... ${state.remainingSeconds}s',
-          style: AuraTypography.headingMedium.copyWith(
-            color: tokens.primary,
+              );
+            },
           ),
-        ),
-        const SizedBox(height: AuraDimensions.space1),
-        Text(
-          'Acerca el micrófono a la canción o altavoz',
-          style: AuraTypography.bodySmall.copyWith(
-            color: tokens.textSecondary,
-          ),
-        ),
-        const SizedBox(height: AuraDimensions.space4),
-        SizedBox(
-          height: 44,
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              for (final amp in bars)
-                AnimatedContainer(
-                  duration: Duration(
-                    milliseconds: tokens.reduceAnimations ? 0 : 80,
-                  ),
-                  width: 5,
-                  height: (8 + (amp * 34)).clamp(8.0, 42.0),
-                  margin: const EdgeInsets.symmetric(horizontal: 2.5),
-                  decoration: BoxDecoration(
-                    color: tokens.primary.withValues(
-                      alpha: (0.4 + amp * 0.6).clamp(0.4, 1.0),
-                    ),
-                    borderRadius: AuraDimensions.radiusFull,
-                  ),
-                ),
-            ],
-          ),
-        ),
-        const SizedBox(height: AuraDimensions.space5),
-        Row(
-          children: [
-            Expanded(
-              child: AuraButton(
-                label: 'Cancelar',
-                icon: Icons.close_rounded,
-                variant: AuraButtonVariant.danger,
-                onPressed: () =>
-                    context.read<MusicRecognitionCubit>().cancelListening(),
-              ),
-            ),
-            const SizedBox(width: AuraDimensions.space3),
-            Expanded(
-              child: AuraButton(
-                label: 'Analizar ya',
-                icon: Icons.check_rounded,
-                variant: AuraButtonVariant.primary,
-                onPressed: state.canStopEarly
-                    ? () =>
-                        context.read<MusicRecognitionCubit>().stopAndAnalyze()
-                    : null,
-              ),
-            ),
-          ],
-        ),
-      ],
-    );
-  }
-
-  Widget _buildAnalyzingView(
-    BuildContext context,
-    AuraThemeTokens tokens,
-    MusicRecognitionState state,
-  ) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: AuraDimensions.space6),
-      child: Column(
-        children: [
-          SizedBox(
-            width: 64,
-            height: 64,
-            child: CircularProgressIndicator(
-              strokeWidth: 4,
-              color: tokens.primary,
-              backgroundColor: tokens.progressTrack,
-            ),
-          ),
-          const SizedBox(height: AuraDimensions.space5),
+          const SizedBox(height: 24),
           Text(
-            state.analyzingLabel,
+            isAnalyzing ? 'Identificando canción...' : 'Escuchando...',
             textAlign: TextAlign.center,
-            style: AuraTypography.headingSmall.copyWith(
+            style: VyroTypography.headingMedium.copyWith(
               color: tokens.textPrimary,
             ),
           ),
-          const SizedBox(height: AuraDimensions.space1),
+          const SizedBox(height: 8),
           Text(
-            'Buscando huella acústica y enlace oficial en YouTube...',
+            isAnalyzing
+                ? 'Buscando coincidencia musical'
+                : 'Acerca tu teléfono a la fuente de sonido',
             textAlign: TextAlign.center,
-            style: AuraTypography.bodySmall.copyWith(
+            style: VyroTypography.bodyMedium.copyWith(
               color: tokens.textSecondary,
             ),
           ),
+          const SizedBox(height: 24),
+          if (!isAnalyzing)
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                if (state.canStopEarly) ...[
+                  SizedBox(
+                    width: 140,
+                    child: VyroButton(
+                      label: 'Analizar ya',
+                      onPressed: () => context
+                          .read<MusicRecognitionCubit>()
+                          .stopAndAnalyze(),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                ],
+                SizedBox(
+                  width: 140,
+                  child: VyroButton(
+                    label: 'Cancelar',
+                    variant: VyroButtonVariant.secondary,
+                    onPressed: () {
+                      context.read<MusicRecognitionCubit>().cancelListening();
+                      Navigator.of(context).pop();
+                    },
+                  ),
+                ),
+              ],
+            ),
         ],
       ),
     );
@@ -401,27 +278,26 @@ class _MusicRecognitionSheetState extends State<MusicRecognitionSheet>
 
   Widget _buildSuccessView(
     BuildContext context,
-    AuraThemeTokens tokens,
+    VyroThemeTokens tokens,
+    RecognizedTrack track,
     MusicRecognitionState state,
   ) {
-    final track = state.recognizedTrack!;
-    final hasLink = track.hasYoutubeUrl;
+    final quickFormat = SettingsService.instance.getAudioFormat().shortLabel;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        AuraCard(
-          borderColor: tokens.primary.withValues(alpha: 0.4),
-          padding: const EdgeInsets.all(AuraDimensions.space4),
+        VyroCard(
+          padding: const EdgeInsets.all(14),
+          borderRadius: VyroDimensions.radiusLarge,
           child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               ClipRRect(
-                borderRadius: AuraDimensions.radiusMedium,
+                borderRadius: VyroDimensions.radiusMedium,
                 child: Container(
-                  width: 82,
-                  height: 82,
-                  color: tokens.primary.withValues(alpha: 0.14),
+                  width: 72,
+                  height: 72,
+                  color: tokens.elevated,
                   child: track.coverArtUrl != null
                       ? Image.network(
                           track.coverArtUrl!,
@@ -429,17 +305,17 @@ class _MusicRecognitionSheetState extends State<MusicRecognitionSheet>
                           errorBuilder: (_, _, _) => Icon(
                             Icons.music_note_rounded,
                             color: tokens.primary,
-                            size: 34,
+                            size: 30,
                           ),
                         )
                       : Icon(
                           Icons.music_note_rounded,
                           color: tokens.primary,
-                          size: 34,
+                          size: 30,
                         ),
                 ),
               ),
-              const SizedBox(width: AuraDimensions.space4),
+              const SizedBox(width: 14),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -448,33 +324,39 @@ class _MusicRecognitionSheetState extends State<MusicRecognitionSheet>
                       track.title,
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
-                      style: AuraTypography.headingSmall.copyWith(
+                      style: VyroTypography.headingSmall.copyWith(
                         fontSize: 16,
                         color: tokens.textPrimary,
                       ),
                     ),
-                    const SizedBox(height: 2),
+                    const SizedBox(height: 3),
                     Text(
                       track.artist,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: AuraTypography.bodyMedium.copyWith(
+                      style: VyroTypography.bodyMedium.copyWith(
                         color: tokens.textSecondary,
                       ),
                     ),
-                    const SizedBox(height: AuraDimensions.space2),
+                    const SizedBox(height: 8),
                     Wrap(
                       spacing: 6,
                       runSpacing: 6,
                       children: [
                         if (track.genre != null && track.genre!.isNotEmpty)
-                          _TagChip(
+                          _Badge(
                             label: track.genre!,
-                            color: tokens.primary,
+                            color: tokens.textSecondary,
+                            tokens: tokens,
                           ),
-                        _TagChip(
-                          label: hasLink ? 'YouTube listo' : 'Sin link YouTube',
-                          color: hasLink ? tokens.audio : tokens.warning,
+                        _Badge(
+                          label: track.hasYoutubeUrl
+                              ? 'YouTube listo'
+                              : 'Sin enlace YouTube',
+                          color: track.hasYoutubeUrl
+                              ? tokens.primary
+                              : tokens.warning,
+                          tokens: tokens,
                         ),
                       ],
                     ),
@@ -484,61 +366,109 @@ class _MusicRecognitionSheetState extends State<MusicRecognitionSheet>
             ],
           ),
         ),
-        if (hasLink) ...[
-          const SizedBox(height: AuraDimensions.space3),
+        if (track.hasYoutubeUrl) ...[
+          const SizedBox(height: 12),
           Container(
-            padding: const EdgeInsets.symmetric(
-              horizontal: AuraDimensions.space3,
-              vertical: AuraDimensions.space2,
-            ),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
             decoration: BoxDecoration(
               color: tokens.surface,
-              borderRadius: AuraDimensions.radiusSmall,
-              border: Border.all(color: tokens.divider),
+              borderRadius: VyroDimensions.radiusMedium,
+              border: Border.all(color: tokens.border),
             ),
             child: Row(
               children: [
-                Icon(Icons.link_rounded, size: 16, color: tokens.audio),
+                Icon(Icons.link_rounded, size: 16, color: tokens.primary),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
                     track.youtubeUrl!,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: AuraTypography.metricSmall.copyWith(
+                    style: VyroTypography.metricSmall.copyWith(
+                      fontSize: 11,
                       color: tokens.textSecondary,
                     ),
+                  ),
+                ),
+                IconButton(
+                  onPressed: () {
+                    Clipboard.setData(ClipboardData(text: track.youtubeUrl!));
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Enlace copiado')),
+                    );
+                  },
+                  visualDensity: VisualDensity.compact,
+                  tooltip: 'Copiar enlace',
+                  icon: Icon(
+                    Icons.copy_rounded,
+                    size: 16,
+                    color: tokens.textSecondary,
                   ),
                 ),
               ],
             ),
           ),
-        ],
-        const SizedBox(height: AuraDimensions.space5),
-        if (hasLink)
-          AuraButton(
-            label: 'Usar en descargador',
+          const SizedBox(height: 14),
+          VyroButton(
+            label: widget.onQuickDownloadTrack != null
+                ? 'Descargar · $quickFormat'
+                : 'Ver formatos',
             icon: Icons.download_rounded,
-            onPressed: () {
-              widget.onUseTrackUrl(track);
-              Navigator.of(context).pop();
+            onPressed: () async {
+              if (widget.onQuickDownloadTrack != null) {
+                Navigator.of(context).pop();
+                await widget.onQuickDownloadTrack!(track);
+              } else {
+                widget.onUseTrackUrl(track);
+                Navigator.of(context).pop();
+              }
             },
           ),
-        const SizedBox(height: AuraDimensions.space3),
-        AuraButton(
-          label: 'Escuchar otra canción',
-          icon: Icons.mic_rounded,
-          variant: AuraButtonVariant.secondary,
-          onPressed: () =>
-              context.read<MusicRecognitionCubit>().startListening(),
-        ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              if (widget.onQuickDownloadTrack != null) ...[
+                Expanded(
+                  child: VyroButton(
+                    label: 'Ver formatos',
+                    icon: Icons.tune_rounded,
+                    variant: VyroButtonVariant.secondary,
+                    onPressed: () {
+                      widget.onUseTrackUrl(track);
+                      Navigator.of(context).pop();
+                    },
+                  ),
+                ),
+                const SizedBox(width: 10),
+              ],
+              Expanded(
+                child: VyroButton(
+                  label: 'Escuchar otra',
+                  icon: Icons.mic_none_rounded,
+                  variant: VyroButtonVariant.secondary,
+                  onPressed: () =>
+                      context.read<MusicRecognitionCubit>().startListening(),
+                ),
+              ),
+            ],
+          ),
+        ] else ...[
+          const SizedBox(height: 14),
+          VyroButton(
+            label: 'Escuchar otra canción',
+            icon: Icons.mic_none_rounded,
+            variant: VyroButtonVariant.secondary,
+            onPressed: () =>
+                context.read<MusicRecognitionCubit>().startListening(),
+          ),
+        ],
       ],
     );
   }
 
   Widget _buildErrorView(
     BuildContext context,
-    AuraThemeTokens tokens,
+    VyroThemeTokens tokens,
     MusicRecognitionState state,
   ) {
     final errType = state.errorType ?? RecognitionErrorType.unknown;
@@ -565,19 +495,19 @@ class _MusicRecognitionSheetState extends State<MusicRecognitionSheet>
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        AuraCard(
+        VyroCard(
           borderColor: tokens.error.withValues(alpha: 0.35),
           backgroundColor: tokens.error.withValues(alpha: 0.08),
-          padding: const EdgeInsets.all(AuraDimensions.space4),
+          padding: const EdgeInsets.all(14),
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Icon(icon, color: tokens.error, size: 28),
-              const SizedBox(width: AuraDimensions.space3),
+              Icon(icon, color: tokens.error, size: 24),
+              const SizedBox(width: 12),
               Expanded(
                 child: Text(
                   state.errorMessage ?? 'No se pudo identificar la canción.',
-                  style: AuraTypography.bodyMedium.copyWith(
+                  style: VyroTypography.bodyMedium.copyWith(
                     color: tokens.textPrimary,
                     height: 1.4,
                   ),
@@ -589,90 +519,57 @@ class _MusicRecognitionSheetState extends State<MusicRecognitionSheet>
         if (isMissingKey &&
             SettingsService.instance.getShazamProvider() !=
                 ShazamApiProvider.customProxy) ...[
-          const SizedBox(height: AuraDimensions.space4),
-          Text(
-            'Pega tu X-RapidAPI-Key de ShazamAPI (RapidAPI):',
-            style: AuraTypography.label.copyWith(
-              color: tokens.textPrimary,
-              fontSize: 13,
+          const SizedBox(height: 14),
+          TextField(
+            controller: _quickKeyController,
+            obscureText: _obscureQuickKey,
+            style: VyroTypography.bodyMedium.copyWith(color: tokens.textPrimary),
+            decoration: InputDecoration(
+              hintText: 'X-RapidAPI-Key...',
+              suffixIcon: IconButton(
+                icon: Icon(
+                  _obscureQuickKey
+                      ? Icons.visibility_outlined
+                      : Icons.visibility_off_outlined,
+                  size: 18,
+                  color: tokens.textSecondary,
+                ),
+                onPressed: () =>
+                    setState(() => _obscureQuickKey = !_obscureQuickKey),
+              ),
             ),
           ),
-          const SizedBox(height: AuraDimensions.space2),
-          Container(
-            height: AuraDimensions.inputHeight,
-            decoration: BoxDecoration(
-              color: tokens.card,
-              borderRadius: AuraDimensions.radiusMedium,
-              border: Border.all(color: tokens.divider),
-            ),
-            padding: const EdgeInsets.symmetric(
-              horizontal: AuraDimensions.space3,
-            ),
-            child: Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    controller: _quickKeyController,
-                    obscureText: _obscureQuickKey,
-                    style: AuraTypography.bodyMedium.copyWith(
-                      color: tokens.textPrimary,
-                    ),
-                    decoration: InputDecoration(
-                      hintText: 'rapidapi_key_...',
-                      hintStyle: AuraTypography.bodyMedium.copyWith(
-                        color: tokens.textSecondary,
-                      ),
-                      border: InputBorder.none,
-                      filled: false,
-                      isDense: true,
-                    ),
-                  ),
-                ),
-                IconButton(
-                  icon: Icon(
-                    _obscureQuickKey
-                        ? Icons.visibility_outlined
-                        : Icons.visibility_off_outlined,
-                    size: 18,
-                    color: tokens.textSecondary,
-                  ),
-                  onPressed: () =>
-                      setState(() => _obscureQuickKey = !_obscureQuickKey),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: AuraDimensions.space3),
-          AuraButton(
+          const SizedBox(height: 10),
+          VyroButton(
             label: 'Guardar y escuchar',
             icon: Icons.vpn_key_rounded,
             onPressed: _saveQuickApiKey,
           ),
         ],
-        const SizedBox(height: AuraDimensions.space4),
+        const SizedBox(height: 16),
         if (isPermanentPerm)
-          AuraButton(
+          VyroButton(
             label: 'Abrir Ajustes del sistema',
-            icon: Icons.settings_rounded,
+            icon: Icons.settings_outlined,
             onPressed: () => PermissionService.instance.openSystemAppSettings(),
           )
         else ...[
-          AuraButton(
+          VyroButton(
             label: 'Reintentar',
             icon: Icons.refresh_rounded,
             variant: isMissingKey
-                ? AuraButtonVariant.secondary
-                : AuraButtonVariant.primary,
+                ? VyroButtonVariant.secondary
+                : VyroButtonVariant.primary,
             onPressed: () =>
                 context.read<MusicRecognitionCubit>().startListening(),
           ),
           if (widget.onOpenSettings != null &&
               (isMissingKey || errType == RecognitionErrorType.quotaExceeded)) ...[
-            const SizedBox(height: AuraDimensions.space2),
-            AuraButton(
+            const SizedBox(height: 10),
+            VyroButton(
               label: 'Configurar en Ajustes',
               icon: Icons.tune_rounded,
-              variant: AuraButtonVariant.secondary,
+              variant: VyroButtonVariant.secondary,
               onPressed: () {
                 Navigator.of(context).pop();
                 widget.onOpenSettings!();
@@ -686,10 +583,10 @@ class _MusicRecognitionSheetState extends State<MusicRecognitionSheet>
 
   Widget _buildRecentHistory(
     BuildContext context,
-    AuraThemeTokens tokens,
+    VyroThemeTokens tokens,
     MusicRecognitionState state,
   ) {
-    final items = state.history.take(4).toList();
+    final items = state.history.take(3).toList();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -697,7 +594,7 @@ class _MusicRecognitionSheetState extends State<MusicRecognitionSheet>
           children: [
             Text(
               'RECIENTES',
-              style: AuraTypography.bodySmall.copyWith(
+              style: VyroTypography.bodySmall.copyWith(
                 fontSize: 11,
                 fontWeight: FontWeight.w700,
                 letterSpacing: 1.0,
@@ -710,25 +607,21 @@ class _MusicRecognitionSheetState extends State<MusicRecognitionSheet>
                   context.read<MusicRecognitionCubit>().clearHistory(),
               child: Text(
                 'Limpiar',
-                style: AuraTypography.bodySmall.copyWith(
+                style: VyroTypography.bodySmall.copyWith(
                   color: tokens.primary,
-                  fontSize: 12,
                   fontWeight: FontWeight.w600,
                 ),
               ),
             ),
           ],
         ),
-        const SizedBox(height: AuraDimensions.space2),
+        const SizedBox(height: 8),
         for (final track in items)
           Padding(
-            padding: const EdgeInsets.only(bottom: AuraDimensions.space2),
-            child: AuraCard(
-              borderRadius: AuraDimensions.radiusMedium,
-              padding: const EdgeInsets.symmetric(
-                horizontal: AuraDimensions.space3,
-                vertical: AuraDimensions.space2,
-              ),
+            padding: const EdgeInsets.only(bottom: 8),
+            child: VyroCard(
+              borderRadius: VyroDimensions.radiusMedium,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
               onTap: track.hasYoutubeUrl
                   ? () {
                       widget.onUseTrackUrl(track);
@@ -738,11 +631,11 @@ class _MusicRecognitionSheetState extends State<MusicRecognitionSheet>
               child: Row(
                 children: [
                   ClipRRect(
-                    borderRadius: AuraDimensions.radiusSmall,
+                    borderRadius: VyroDimensions.radiusSmall,
                     child: Container(
-                      width: 40,
-                      height: 40,
-                      color: tokens.primary.withValues(alpha: 0.12),
+                      width: 38,
+                      height: 38,
+                      color: tokens.elevated,
                       child: track.coverArtUrl != null
                           ? Image.network(
                               track.coverArtUrl!,
@@ -760,7 +653,7 @@ class _MusicRecognitionSheetState extends State<MusicRecognitionSheet>
                             ),
                     ),
                   ),
-                  const SizedBox(width: AuraDimensions.space3),
+                  const SizedBox(width: 10),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -769,7 +662,7 @@ class _MusicRecognitionSheetState extends State<MusicRecognitionSheet>
                           track.title,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: AuraTypography.label.copyWith(
+                          style: VyroTypography.label.copyWith(
                             fontSize: 13,
                             color: tokens.textPrimary,
                           ),
@@ -778,7 +671,7 @@ class _MusicRecognitionSheetState extends State<MusicRecognitionSheet>
                           track.artist,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: AuraTypography.bodySmall.copyWith(
+                          style: VyroTypography.bodySmall.copyWith(
                             fontSize: 11,
                             color: tokens.textSecondary,
                           ),
@@ -789,7 +682,7 @@ class _MusicRecognitionSheetState extends State<MusicRecognitionSheet>
                   if (track.hasYoutubeUrl)
                     Icon(
                       Icons.download_for_offline_outlined,
-                      size: 20,
+                      size: 18,
                       color: tokens.primary,
                     ),
                 ],
@@ -801,11 +694,16 @@ class _MusicRecognitionSheetState extends State<MusicRecognitionSheet>
   }
 }
 
-class _TagChip extends StatelessWidget {
+class _Badge extends StatelessWidget {
   final String label;
   final Color color;
+  final VyroThemeTokens tokens;
 
-  const _TagChip({required this.label, required this.color});
+  const _Badge({
+    required this.label,
+    required this.color,
+    required this.tokens,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -817,12 +715,43 @@ class _TagChip extends StatelessWidget {
       ),
       child: Text(
         label,
-        style: AuraTypography.bodySmall.copyWith(
+        style: VyroTypography.bodySmall.copyWith(
           color: color,
           fontSize: 11,
-          fontWeight: FontWeight.w700,
+          fontWeight: FontWeight.w600,
         ),
       ),
+    );
+  }
+}
+
+class _MinimalBars extends StatelessWidget {
+  final double amplitude;
+  final Color color;
+
+  const _MinimalBars({
+    required this.amplitude,
+    required this.color,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final factors = [0.42, 0.72, 1.0, 0.72, 0.42];
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        for (int i = 0; i < factors.length; i++) ...[
+          Container(
+            width: 4.5,
+            height: 14 + (factors[i] * (12 + amplitude * 24)),
+            decoration: BoxDecoration(
+              color: color,
+              borderRadius: BorderRadius.circular(4),
+            ),
+          ),
+          if (i < factors.length - 1) const SizedBox(width: 5),
+        ],
+      ],
     );
   }
 }

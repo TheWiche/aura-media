@@ -2,13 +2,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:receive_sharing_intent/receive_sharing_intent.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:medias_download/core/services/settings_service.dart';
-import 'package:medias_download/main.dart';
+import 'package:vyro/core/services/settings_service.dart';
+import 'package:vyro/main.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  testWidgets('App smoke test - Aura loads correctly', (WidgetTester tester) async {
+  testWidgets('App smoke test - VYRO loads correctly with 4 tabs', (WidgetTester tester) async {
     SharedPreferences.setMockInitialValues({});
     await SettingsService.instance.initialize();
     ReceiveSharingIntent.setMockValues(
@@ -16,9 +16,13 @@ void main() {
       mediaStream: const Stream.empty(),
     );
 
-    await tester.pumpWidget(const AuraApp(initialThemeMode: ThemeMode.dark));
+    await tester.pumpWidget(const VyroApp(initialThemeMode: ThemeMode.dark));
     await tester.pumpAndSettle();
 
-    expect(find.text('Aura'), findsWidgets);
+    expect(find.text('VYRO'), findsWidgets);
+    expect(find.text('Inicio'), findsOneWidget);
+    expect(find.text('Descargas'), findsOneWidget);
+    expect(find.text('Música'), findsOneWidget);
+    expect(find.text('Biblioteca'), findsOneWidget);
   });
 }

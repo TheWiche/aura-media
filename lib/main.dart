@@ -1,106 +1,81 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'core/services/background_service.dart';
-import 'core/services/media_opener_service.dart';
 import 'core/services/notification_service.dart';
-import 'core/services/permission_service.dart';
 import 'core/services/settings_service.dart';
-import 'core/theme/aura_colors.dart';
-import 'core/theme/aura_theme.dart';
+import 'core/theme/vyro_colors.dart';
+import 'core/theme/vyro_theme.dart';
 import 'features/downloader/presentation/bloc/download_bloc.dart';
 import 'features/downloader/presentation/screens/main_screen.dart';
+import 'features/music_player/presentation/bloc/music_player_cubit.dart';
 import 'features/music_recognition/presentation/bloc/music_recognition_cubit.dart';
 import 'features/share_modal/presentation/screens/share_modal_screen.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
-
-  // Initialize notifications
-  await NotificationService.instance.initialize(
-    onNotificationResponse: (response) {
-      final payload = response.payload;
-      if (payload != null && payload.isNotEmpty) {
-        MediaOpenerService.openFile(payload);
-      }
-    },
-  );
-
-  final launchPayload =
-      await NotificationService.instance.getLaunchNotificationPayload();
-  if (launchPayload != null && launchPayload.isNotEmpty) {
-    MediaOpenerService.openFile(launchPayload);
-  }
-
-  // Initialize foreground service options
+  await SettingsService.instance.initialize();
+  await NotificationService.instance.initialize();
   BackgroundService.instance.initialize();
 
-  // Initialize persistent settings
-  await SettingsService.instance.initialize();
-  await SettingsService.instance.reload();
+  await SystemChrome.setPreferredOrientations([
+    DeviceOrientation.portraitUp,
+    DeviceOrientation.portraitDown,
+  ]);
 
-  // Request notification permission in advance
-  await PermissionService.instance.requestNotificationPermission();
-
-  runApp(AuraApp(initialThemeMode: SettingsService.instance.getThemeMode()));
+  final initialMode = SettingsService.instance.getThemeMode();
+  runApp(VyroApp(initialThemeMode: initialMode));
 }
 
-/// Dedicated entrypoint used by Android's translucent `ShareModalActivity`.
+/// Separate lightweight entrypoint launched directly by `ShareModalActivity`
+/// so shared links from YouTube open an instant bottom sheet without spawning the full app.
 @pragma('vm:entry-point')
 void shareModalMain() async {
   WidgetsFlutterBinding.ensureInitialized();
-
-  await NotificationService.instance.initialize(
-    onNotificationResponse: (response) {
-      final payload = response.payload;
-      if (payload != null && payload.isNotEmpty) {
-        MediaOpenerService.openFile(payload);
-      }
-    },
-  );
-
-  BackgroundService.instance.initialize();
   await SettingsService.instance.initialize();
-  await SettingsService.instance.reload();
+  await NotificationService.instance.initialize();
+  BackgroundService.instance.initialize();
 
-  runApp(
-    ShareModalApp(initialThemeMode: SettingsService.instance.getThemeMode()),
-  );
+  final initialMode = SettingsService.instance.getThemeMode();
+  runApp(ShareModalApp(initialThemeMode: initialMode));
 }
 
-class AuraApp extends StatefulWidget {
+class VyroApp extends StatefulWidget {
   final ThemeMode initialThemeMode;
 
-  const AuraApp({super.key, required this.initialThemeMode});
+  const VyroApp({
+    super.key,
+    this.initialThemeMode = ThemeMode.dark,
+  });
 
   @override
-  State<AuraApp> createState() => _AuraAppState();
+  State<VyroApp> createState() => _VyroAppState();
 }
 
-class _AuraAppState extends State<AuraApp> {
+class _VyroAppState extends State<VyroApp> {
   late ThemeMode _themeMode;
   late bool _amoledDark;
-  late AuraAccentPreset _accentPreset;
   late bool _reduceAnimations;
 
   @override
   void initState() {
     super.initState();
     _themeMode = widget.initialThemeMode;
-    _readAppearanceFromSettings();
+    _readAppearancePreferences();
     SettingsService.instance.changesNotifier.addListener(_onSettingsChanged);
   }
 
-  void _readAppearanceFromSettings() {
+  void _readAppearancePreferences() {
     _amoledDark = SettingsService.instance.getAmoledDark();
-    _accentPreset = SettingsService.instance.getAccentPreset();
     _reduceAnimations = SettingsService.instance.getReduceAnimations();
   }
 
   void _onSettingsChanged() {
     if (!mounted) return;
+    final nextMode = SettingsService.instance.getThemeMode();
     setState(() {
-      _themeMode = SettingsService.instance.getThemeMode();
-      _readAppearanceFromSettings();
+      _themeMode = nextMode;
+      _readAppearancePreferences();
     });
   }
 
@@ -110,31 +85,59 @@ class _AuraAppState extends State<AuraApp> {
     super.dispose();
   }
 
-  void _onThemeModeChanged(ThemeMode mode) {
-    setState(() => _themeMode = mode);
+  void _updateThemeMode(ThemeMode newMode) {
+    SettingsService.instance.setThemeMode(newMode);
+    setState(() {
+      _themeMode = newMode;
+    });
   }
 
   @override
   Widget build(BuildContext context) {
+    final isSystemDark =
+        MediaQuery.platformBrightnessOf(context) == Brightness.dark;
+    final isEffectiveDark = _themeMode == ThemeMode.dark ||
+        (_themeMode == ThemeMode.system && isSystemDark);
+
+    SystemChrome.setSystemUIOverlayStyle(
+      SystemUiOverlayStyle(
+        statusBarColor: Colors.transparent,
+        statusBarIconBrightness:
+            isEffectiveDark ? Brightness.light : Brightness.dark,
+        systemNavigationBarColor: isEffectiveDark
+            ? (_amoledDark
+                ? VyroColors.amoledSurface
+                : VyroColors.obsidian)
+            : VyroColors.lightSurface,
+        systemNavigationBarIconBrightness:
+            isEffectiveDark ? Brightness.light : Brightness.dark,
+      ),
+    );
+
     return MultiBlocProvider(
       providers: [
-        BlocProvider(create: (context) => DownloadBloc()),
-        BlocProvider(create: (context) => MusicRecognitionCubit()),
+        BlocProvider(
+          create: (_) => DownloadBloc(),
+        ),
+        BlocProvider(
+          create: (_) => MusicRecognitionCubit(),
+        ),
+        BlocProvider(
+          create: (_) => MusicPlayerCubit(),
+        ),
       ],
       child: MaterialApp(
-        title: 'Aura',
+        title: 'VYRO',
         debugShowCheckedModeBanner: false,
-        theme: AuraTheme.buildLight(
-          accent: _accentPreset,
+        theme: VyroTheme.buildLight(
           reduceAnimations: _reduceAnimations,
         ),
-        darkTheme: AuraTheme.buildDark(
+        darkTheme: VyroTheme.buildDark(
           amoled: _amoledDark,
-          accent: _accentPreset,
           reduceAnimations: _reduceAnimations,
         ),
         themeMode: _themeMode,
-        home: MainScreen(onThemeModeChanged: _onThemeModeChanged),
+        home: MainScreen(onThemeModeChanged: _updateThemeMode),
       ),
     );
   }

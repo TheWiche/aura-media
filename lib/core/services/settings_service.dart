@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../constants/app_constants.dart';
-import '../theme/aura_colors.dart';
 import '../../features/downloader/data/models/download_task.dart';
 
 enum ShareBehavior {
@@ -120,7 +119,7 @@ class SettingsService {
     changesNotifier.value++;
   }
 
-  // ─── Theme, AMOLED, Accent & Animations ────────────────────────────────────
+  // ─── Theme, AMOLED & Animations ────────────────────────────────────────────
 
   ThemeMode getThemeMode() {
     final raw = _pOrNull?.getString(AppConstants.prefThemeMode);
@@ -128,7 +127,7 @@ class SettingsService {
       'light' => ThemeMode.light,
       'dark' => ThemeMode.dark,
       'system' => ThemeMode.system,
-      _ => ThemeMode.system,
+      _ => ThemeMode.dark,
     };
   }
 
@@ -150,20 +149,6 @@ class SettingsService {
   Future<void> setAmoledDark(bool value) async {
     await initialize();
     await _prefs!.setBool(AppConstants.prefAmoledDark, value);
-    _notifyChanged();
-  }
-
-  AuraAccentPreset getAccentPreset() {
-    final raw = _pOrNull?.getString(AppConstants.prefAccentPreset);
-    return AuraAccentPreset.values.firstWhere(
-      (e) => e.name == raw,
-      orElse: () => AuraAccentPreset.lime,
-    );
-  }
-
-  Future<void> setAccentPreset(AuraAccentPreset preset) async {
-    await initialize();
-    await _prefs!.setString(AppConstants.prefAccentPreset, preset.name);
     _notifyChanged();
   }
 
@@ -570,6 +555,44 @@ class SettingsService {
   Future<void> setRecognitionHistoryRaw(List<String> items) async {
     await initialize();
     await _prefs!.setStringList(AppConstants.prefRecognitionHistory, items);
+    _notifyChanged();
+  }
+
+  // ─── Internal Music Player Library ─────────────────────────────────────────
+
+  List<String> getFavoriteTrackPaths() {
+    return _pOrNull?.getStringList(AppConstants.prefFavoriteTrackPaths) ??
+        const [];
+  }
+
+  Future<bool> toggleFavoriteTrackPath(String path) async {
+    await initialize();
+    final current = List<String>.from(getFavoriteTrackPaths());
+    final isFav = current.contains(path);
+    if (isFav) {
+      current.remove(path);
+    } else {
+      current.add(path);
+    }
+    await _prefs!.setStringList(AppConstants.prefFavoriteTrackPaths, current);
+    _notifyChanged();
+    return !isFav;
+  }
+
+  List<String> getRecentTrackPaths() {
+    return _pOrNull?.getStringList(AppConstants.prefRecentTrackPaths) ??
+        const [];
+  }
+
+  Future<void> recordRecentTrackPath(String path) async {
+    await initialize();
+    final current = List<String>.from(getRecentTrackPaths());
+    current.remove(path);
+    current.insert(0, path);
+    if (current.length > 30) {
+      current.removeRange(30, current.length);
+    }
+    await _prefs!.setStringList(AppConstants.prefRecentTrackPaths, current);
     _notifyChanged();
   }
 }

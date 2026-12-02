@@ -7,17 +7,50 @@ import '../../../../core/services/native_platform_service.dart';
 import '../../../../core/services/permission_service.dart';
 import '../../../../core/services/settings_service.dart';
 import '../../../../core/services/storage_service.dart';
-import '../../../../core/theme/aura_colors.dart';
-import '../../../../core/theme/aura_dimensions.dart';
-import '../../../../core/theme/aura_typography.dart';
-import '../../../../shared/widgets/aura_card.dart';
-import '../../../../shared/widgets/aura_logo.dart';
+import '../../../../core/theme/vyro_colors.dart';
+import '../../../../core/theme/vyro_dimensions.dart';
+import '../../../../core/theme/vyro_typography.dart';
+import '../../../../shared/widgets/vyro_card.dart';
+import '../../../../shared/widgets/vyro_logo.dart';
 import '../../../downloader/data/models/download_task.dart';
 import '../../../downloader/presentation/bloc/download_bloc.dart';
 import '../../../downloader/presentation/bloc/download_event.dart';
 
-/// Settings screen — Musicolet-style theme/AMOLED/accent customization,
-/// dynamic logo recoloring, installed media player picker, separate folders & more.
+/// Full-page settings screen opened from the top gear icon in VYRO.
+class SettingsScreen extends StatelessWidget {
+  final ThemeMode currentThemeMode;
+  final ValueChanged<ThemeMode> onThemeModeChanged;
+
+  const SettingsScreen({
+    super.key,
+    required this.currentThemeMode,
+    required this.onThemeModeChanged,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = VyroThemeTokens.of(context);
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(
+          'Ajustes',
+          style: VyroTypography.headingMedium.copyWith(
+            color: tokens.textPrimary,
+          ),
+        ),
+      ),
+      body: SafeArea(
+        child: SettingsTab(
+          currentThemeMode: currentThemeMode,
+          onThemeModeChanged: onThemeModeChanged,
+        ),
+      ),
+    );
+  }
+}
+
+/// VYRO Settings view — appearance (Dark / AMOLED / Light), installed media players,
+/// share behavior, download folders, quality defaults, and queue controls.
 class SettingsTab extends StatefulWidget {
   final ThemeMode currentThemeMode;
   final ValueChanged<ThemeMode> onThemeModeChanged;
@@ -34,7 +67,6 @@ class SettingsTab extends StatefulWidget {
 
 class _SettingsTabState extends State<SettingsTab> {
   late bool _amoledDark;
-  late AuraAccentPreset _accentPreset;
   late bool _reduceAnimations;
 
   late VideoQuality _defaultQuality;
@@ -53,7 +85,6 @@ class _SettingsTabState extends State<SettingsTab> {
   late ShazamApiProvider _shazamProvider;
   String? _shazamApiKey;
   String? _shazamProxyUrl;
-  int _recognitionUsageCount = 0;
 
   String? _audioPlayerName;
   String? _videoPlayerName;
@@ -65,7 +96,7 @@ class _SettingsTabState extends State<SettingsTab> {
 
   bool _storagePermissionGranted = false;
   bool _batteryOptimizationIgnored = false;
-  String _appVersion = '1.7.0+17';
+  String _appVersion = '2.0.0+18';
 
   @override
   void initState() {
@@ -91,7 +122,6 @@ class _SettingsTabState extends State<SettingsTab> {
   void _loadSettingsValues() {
     final s = SettingsService.instance;
     _amoledDark = s.getAmoledDark();
-    _accentPreset = s.getAccentPreset();
     _reduceAnimations = s.getReduceAnimations();
     _audioPlayerName = s.getAudioPlayerName();
     _videoPlayerName = s.getVideoPlayerName();
@@ -112,7 +142,6 @@ class _SettingsTabState extends State<SettingsTab> {
     _shazamProvider = s.getShazamProvider();
     _shazamApiKey = s.getEffectiveShazamApiKey();
     _shazamProxyUrl = s.getShazamProxyUrl();
-    _recognitionUsageCount = s.getRecognitionUsageCount();
   }
 
   Future<void> _loadPathsAndSystemStatus() async {
@@ -153,7 +182,7 @@ class _SettingsTabState extends State<SettingsTab> {
   }
 
   Future<void> _editShazamApiKey() async {
-    final tokens = AuraThemeTokens.of(context);
+    final tokens = VyroThemeTokens.of(context);
     final controller = TextEditingController(
       text: SettingsService.instance.getStoredShazamApiKey() ?? '',
     );
@@ -168,7 +197,7 @@ class _SettingsTabState extends State<SettingsTab> {
               backgroundColor: tokens.surface,
               title: Text(
                 'API Key de RapidAPI',
-                style: AuraTypography.headingSmall
+                style: VyroTypography.headingSmall
                     .copyWith(color: tokens.textPrimary),
               ),
               content: Column(
@@ -177,14 +206,14 @@ class _SettingsTabState extends State<SettingsTab> {
                 children: [
                   Text(
                     'Ingresa tu X-RapidAPI-Key gratuita de ShazamAPI en RapidAPI. Nunca se expone en el código fuente.',
-                    style: AuraTypography.bodySmall
+                    style: VyroTypography.bodySmall
                         .copyWith(color: tokens.textSecondary, height: 1.4),
                   ),
-                  const SizedBox(height: AuraDimensions.space3),
+                  const SizedBox(height: VyroDimensions.space3),
                   TextField(
                     controller: controller,
                     obscureText: obscure,
-                    style: AuraTypography.bodyMedium
+                    style: VyroTypography.bodyMedium
                         .copyWith(color: tokens.textPrimary),
                     decoration: InputDecoration(
                       hintText: 'X-RapidAPI-Key',
@@ -234,7 +263,7 @@ class _SettingsTabState extends State<SettingsTab> {
   }
 
   Future<void> _editShazamProxyUrl() async {
-    final tokens = AuraThemeTokens.of(context);
+    final tokens = VyroThemeTokens.of(context);
     final controller = TextEditingController(
       text: SettingsService.instance.getShazamProxyUrl() ?? '',
     );
@@ -247,7 +276,7 @@ class _SettingsTabState extends State<SettingsTab> {
           title: Text(
             'URL de Proxy / Backend',
             style:
-                AuraTypography.headingSmall.copyWith(color: tokens.textPrimary),
+                VyroTypography.headingSmall.copyWith(color: tokens.textPrimary),
           ),
           content: Column(
             mainAxisSize: MainAxisSize.min,
@@ -255,15 +284,15 @@ class _SettingsTabState extends State<SettingsTab> {
             children: [
               Text(
                 'Si alojaste tu propio servidor para ocultar la RapidAPI Key, ingresa la URL del endpoint POST (multipart field "audio").',
-                style: AuraTypography.bodySmall
+                style: VyroTypography.bodySmall
                     .copyWith(color: tokens.textSecondary, height: 1.4),
               ),
-              const SizedBox(height: AuraDimensions.space3),
+              const SizedBox(height: VyroDimensions.space3),
               TextField(
                 controller: controller,
                 keyboardType: TextInputType.url,
                 style:
-                    AuraTypography.bodyMedium.copyWith(color: tokens.textPrimary),
+                    VyroTypography.bodyMedium.copyWith(color: tokens.textPrimary),
                 decoration: const InputDecoration(
                   hintText: 'https://tu-servidor.com/recognize',
                 ),
@@ -292,7 +321,7 @@ class _SettingsTabState extends State<SettingsTab> {
   }
 
   Future<void> _pickMediaPlayer(MediaType mediaType) async {
-    final tokens = AuraThemeTokens.of(context);
+    final tokens = VyroThemeTokens.of(context);
     final isAudio = mediaType == MediaType.audio;
     final currentPkg = isAudio
         ? SettingsService.instance.getAudioPlayerPackage()
@@ -391,18 +420,18 @@ class _SettingsTabState extends State<SettingsTab> {
   }
 
   Future<bool?> _showStoragePermissionPrompt() {
-    final tokens = AuraThemeTokens.of(context);
+    final tokens = VyroThemeTokens.of(context);
     return showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text(
           'Permiso de almacenamiento',
-          style: AuraTypography.headingSmall
+          style: VyroTypography.headingSmall
               .copyWith(color: tokens.textPrimary),
         ),
         content: Text(
           'Para guardar archivos MP3 y MP4 en carpetas personalizadas (como Music o Movies) en Android 11+, conviene activar "Acceso a todos los archivos".',
-          style: AuraTypography.bodyMedium.copyWith(
+          style: VyroTypography.bodyMedium.copyWith(
             color: tokens.textSecondary,
             height: 1.4,
           ),
@@ -425,12 +454,12 @@ class _SettingsTabState extends State<SettingsTab> {
   }
 
   void _showSnack(String message, {bool isError = false}) {
-    final tokens = AuraThemeTokens.of(context);
+    final tokens = VyroThemeTokens.of(context);
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
           message,
-          style: AuraTypography.bodyMedium.copyWith(
+          style: VyroTypography.bodyMedium.copyWith(
             color: isError ? tokens.error : tokens.textPrimary,
             fontWeight: FontWeight.w500,
           ),
@@ -441,33 +470,33 @@ class _SettingsTabState extends State<SettingsTab> {
 
   @override
   Widget build(BuildContext context) {
-    final tokens = AuraThemeTokens.of(context);
+    final tokens = VyroThemeTokens.of(context);
 
     return SingleChildScrollView(
       padding: const EdgeInsets.symmetric(
-        horizontal: AuraDimensions.space5,
-        vertical: AuraDimensions.space5,
+        horizontal: VyroDimensions.space5,
+        vertical: VyroDimensions.space5,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
             'Ajustes',
-            style: AuraTypography.headingLarge
+            style: VyroTypography.headingLarge
                 .copyWith(color: tokens.textPrimary),
           ),
-          const SizedBox(height: AuraDimensions.space1),
+          const SizedBox(height: VyroDimensions.space1),
           Text(
             'Personaliza ${AppConstants.appName}, colores, reproductor y descargas.',
             style:
-                AuraTypography.bodyMedium.copyWith(color: tokens.textSecondary),
+                VyroTypography.bodyMedium.copyWith(color: tokens.textSecondary),
           ),
-          const SizedBox(height: AuraDimensions.space6),
+          const SizedBox(height: VyroDimensions.space6),
 
           // ── Apariencia (estilo Musicolet: Tema + AMOLED + Color + Logo) ──
           const _SectionHeader(label: 'Apariencia'),
-          const SizedBox(height: AuraDimensions.space2),
-          AuraCard(
+          const SizedBox(height: VyroDimensions.space2),
+          VyroCard(
             child: Column(
               children: [
                 _DropdownRow<ThemeMode>(
@@ -491,19 +520,19 @@ class _SettingsTabState extends State<SettingsTab> {
                 Divider(height: 1, indent: 16, endIndent: 16, color: tokens.divider),
                 SwitchListTile.adaptive(
                   contentPadding: const EdgeInsets.symmetric(
-                      horizontal: AuraDimensions.space4, vertical: 4),
+                      horizontal: VyroDimensions.space4, vertical: 4),
                   secondary: _IconBadge(
                     icon: Icons.contrast_rounded,
                     color: tokens.primary,
                   ),
                   title: Text(
                     'Negro puro (AMOLED)',
-                    style: AuraTypography.label
+                    style: VyroTypography.label
                         .copyWith(fontSize: 15, color: tokens.textPrimary),
                   ),
                   subtitle: Text(
                     'Fondo #000000 en modo oscuro para ahorrar batería',
-                    style: AuraTypography.bodySmall
+                    style: VyroTypography.bodySmall
                         .copyWith(color: tokens.textSecondary),
                   ),
                   value: _amoledDark,
@@ -512,100 +541,21 @@ class _SettingsTabState extends State<SettingsTab> {
                   },
                 ),
                 Divider(height: 1, indent: 16, endIndent: 16, color: tokens.divider),
-                Padding(
-                  padding: const EdgeInsets.all(AuraDimensions.space4),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          _IconBadge(
-                            icon: Icons.palette_outlined,
-                            color: tokens.primary,
-                          ),
-                          const SizedBox(width: AuraDimensions.space4),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  'Color de acento y logotipo',
-                                  style: AuraTypography.label.copyWith(
-                                    fontSize: 15,
-                                    color: tokens.textPrimary,
-                                  ),
-                                ),
-                                Text(
-                                  'Activo: ${_accentPreset.label}',
-                                  style: AuraTypography.bodySmall.copyWith(
-                                    color: tokens.primary,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          const AuraLogo(size: 28),
-                        ],
-                      ),
-                      const SizedBox(height: AuraDimensions.space3),
-                      Wrap(
-                        spacing: 10,
-                        runSpacing: 10,
-                        children: AuraAccentPreset.values.map((preset) {
-                          final swatchColor = preset.primary(tokens.isDark);
-                          final isSelected = preset == _accentPreset;
-                          return Tooltip(
-                            message: preset.label,
-                            child: GestureDetector(
-                              onTap: () async {
-                                await SettingsService.instance
-                                    .setAccentPreset(preset);
-                              },
-                              child: Container(
-                                width: 34,
-                                height: 34,
-                                decoration: BoxDecoration(
-                                  color: swatchColor,
-                                  shape: BoxShape.circle,
-                                  border: Border.all(
-                                    color: isSelected
-                                        ? tokens.textPrimary
-                                        : tokens.divider,
-                                    width: isSelected ? 2.5 : 1,
-                                  ),
-                                ),
-                                child: isSelected
-                                    ? Icon(
-                                        Icons.check_rounded,
-                                        size: 18,
-                                        color: preset.onPrimary(tokens.isDark),
-                                      )
-                                    : null,
-                              ),
-                            ),
-                          );
-                        }).toList(),
-                      ),
-                    ],
-                  ),
-                ),
-                Divider(height: 1, indent: 16, endIndent: 16, color: tokens.divider),
                 SwitchListTile.adaptive(
                   contentPadding: const EdgeInsets.symmetric(
-                      horizontal: AuraDimensions.space4, vertical: 4),
+                      horizontal: VyroDimensions.space4, vertical: 4),
                   secondary: _IconBadge(
                     icon: Icons.speed_rounded,
                     color: tokens.primary,
                   ),
                   title: Text(
                     'Reducir animaciones',
-                    style: AuraTypography.label
+                    style: VyroTypography.label
                         .copyWith(fontSize: 15, color: tokens.textPrimary),
                   ),
                   subtitle: Text(
                     'Transiciones instantáneas y más ligeras',
-                    style: AuraTypography.bodySmall
+                    style: VyroTypography.bodySmall
                         .copyWith(color: tokens.textSecondary),
                   ),
                   value: _reduceAnimations,
@@ -617,29 +567,29 @@ class _SettingsTabState extends State<SettingsTab> {
             ),
           ),
 
-          const SizedBox(height: AuraDimensions.space6),
+          const SizedBox(height: VyroDimensions.space6),
 
           // ── Reproductor predeterminado (apps instaladas) ──────────────────
           const _SectionHeader(label: 'Reproductor predeterminado'),
-          const SizedBox(height: AuraDimensions.space2),
-          AuraCard(
+          const SizedBox(height: VyroDimensions.space2),
+          VyroCard(
             child: Column(
               children: [
                 ListTile(
                   contentPadding: const EdgeInsets.symmetric(
-                      horizontal: AuraDimensions.space4, vertical: 4),
+                      horizontal: VyroDimensions.space4, vertical: 4),
                   leading: _IconBadge(
                     icon: Icons.headphones_rounded,
                     color: tokens.audio,
                   ),
                   title: Text(
                     'Reproductor de Audio',
-                    style: AuraTypography.label
+                    style: VyroTypography.label
                         .copyWith(fontSize: 15, color: tokens.textPrimary),
                   ),
                   subtitle: Text(
                     _audioPlayerName ?? 'Predeterminado del sistema',
-                    style: AuraTypography.bodySmall.copyWith(
+                    style: VyroTypography.bodySmall.copyWith(
                       color: _audioPlayerName != null
                           ? tokens.primary
                           : tokens.textSecondary,
@@ -650,7 +600,7 @@ class _SettingsTabState extends State<SettingsTab> {
                   ),
                   trailing: Icon(
                     Icons.chevron_right_rounded,
-                    size: AuraDimensions.smallIconSize,
+                    size: VyroDimensions.smallIconSize,
                     color: tokens.textSecondary,
                   ),
                   onTap: () => _pickMediaPlayer(MediaType.audio),
@@ -658,19 +608,19 @@ class _SettingsTabState extends State<SettingsTab> {
                 Divider(height: 1, indent: 16, endIndent: 16, color: tokens.divider),
                 ListTile(
                   contentPadding: const EdgeInsets.symmetric(
-                      horizontal: AuraDimensions.space4, vertical: 4),
+                      horizontal: VyroDimensions.space4, vertical: 4),
                   leading: _IconBadge(
                     icon: Icons.smart_display_rounded,
                     color: tokens.video,
                   ),
                   title: Text(
                     'Reproductor de Video',
-                    style: AuraTypography.label
+                    style: VyroTypography.label
                         .copyWith(fontSize: 15, color: tokens.textPrimary),
                   ),
                   subtitle: Text(
                     _videoPlayerName ?? 'Predeterminado del sistema',
-                    style: AuraTypography.bodySmall.copyWith(
+                    style: VyroTypography.bodySmall.copyWith(
                       color: _videoPlayerName != null
                           ? tokens.primary
                           : tokens.textSecondary,
@@ -681,7 +631,7 @@ class _SettingsTabState extends State<SettingsTab> {
                   ),
                   trailing: Icon(
                     Icons.chevron_right_rounded,
-                    size: AuraDimensions.smallIconSize,
+                    size: VyroDimensions.smallIconSize,
                     color: tokens.textSecondary,
                   ),
                   onTap: () => _pickMediaPlayer(MediaType.video),
@@ -690,19 +640,19 @@ class _SettingsTabState extends State<SettingsTab> {
             ),
           ),
 
-          const SizedBox(height: AuraDimensions.space6),
+          const SizedBox(height: VyroDimensions.space6),
 
           // ── Al compartir enlace ────────────────────────────────────────────
           const _SectionHeader(label: 'Al compartir enlace'),
-          const SizedBox(height: AuraDimensions.space2),
-          AuraCard(
+          const SizedBox(height: VyroDimensions.space2),
+          VyroCard(
             child: Column(
               children: [
                 _DropdownRow<ShareBehavior>(
                   icon: Icons.bolt_rounded,
                   iconColor: tokens.primary,
                   title: 'Acción al compartir',
-                  subtitle: 'Cómo responde Aura desde YouTube u otra app',
+                  subtitle: 'Cómo responde VYRO desde YouTube u otra app',
                   value: _shareBehavior,
                   items: const [
                     DropdownMenuItem(
@@ -740,19 +690,19 @@ class _SettingsTabState extends State<SettingsTab> {
                 Divider(height: 1, indent: 16, endIndent: 16, color: tokens.divider),
                 SwitchListTile.adaptive(
                   contentPadding: const EdgeInsets.symmetric(
-                      horizontal: AuraDimensions.space4, vertical: 4),
+                      horizontal: VyroDimensions.space4, vertical: 4),
                   secondary: _IconBadge(
                     icon: Icons.exit_to_app_rounded,
                     color: tokens.audio,
                   ),
                   title: Text(
                     'Cerrar modal al descargar',
-                    style: AuraTypography.label
+                    style: VyroTypography.label
                         .copyWith(fontSize: 15, color: tokens.textPrimary),
                   ),
                   subtitle: Text(
                     'Volver automáticamente a YouTube al iniciar',
-                    style: AuraTypography.bodySmall
+                    style: VyroTypography.bodySmall
                         .copyWith(color: tokens.textSecondary),
                   ),
                   value: _autoCloseShareModal,
@@ -764,12 +714,12 @@ class _SettingsTabState extends State<SettingsTab> {
             ),
           ),
 
-          const SizedBox(height: AuraDimensions.space6),
+          const SizedBox(height: VyroDimensions.space6),
 
           // ── Carpetas de descarga ───────────────────────────────────────────
           const _SectionHeader(label: 'Carpetas de descarga'),
-          const SizedBox(height: AuraDimensions.space2),
-          AuraCard(
+          const SizedBox(height: VyroDimensions.space2),
+          VyroCard(
             child: Column(
               children: [
                 _FolderTile(
@@ -803,12 +753,12 @@ class _SettingsTabState extends State<SettingsTab> {
             ),
           ),
 
-          const SizedBox(height: AuraDimensions.space6),
+          const SizedBox(height: VyroDimensions.space6),
 
           // ── Descargas y archivos ───────────────────────────────────────────
           const _SectionHeader(label: 'Descargas y archivos'),
-          const SizedBox(height: AuraDimensions.space2),
-          AuraCard(
+          const SizedBox(height: VyroDimensions.space2),
+          VyroCard(
             child: Column(
               children: [
                 _DropdownRow<VideoQuality>(
@@ -931,19 +881,19 @@ class _SettingsTabState extends State<SettingsTab> {
                 Divider(height: 1, indent: 16, endIndent: 16, color: tokens.divider),
                 SwitchListTile.adaptive(
                   contentPadding: const EdgeInsets.symmetric(
-                      horizontal: AuraDimensions.space4, vertical: 4),
+                      horizontal: VyroDimensions.space4, vertical: 4),
                   secondary: _IconBadge(
                     icon: Icons.person_outline_rounded,
                     color: tokens.primary,
                   ),
                   title: Text(
                     'Incluir autor en nombre',
-                    style: AuraTypography.label
+                    style: VyroTypography.label
                         .copyWith(fontSize: 15, color: tokens.textPrimary),
                   ),
                   subtitle: Text(
                     'Guardar como "Canal - Título"',
-                    style: AuraTypography.bodySmall
+                    style: VyroTypography.bodySmall
                         .copyWith(color: tokens.textSecondary),
                   ),
                   value: _includeAuthor,
@@ -956,19 +906,19 @@ class _SettingsTabState extends State<SettingsTab> {
                 Divider(height: 1, indent: 16, endIndent: 16, color: tokens.divider),
                 SwitchListTile.adaptive(
                   contentPadding: const EdgeInsets.symmetric(
-                      horizontal: AuraDimensions.space4, vertical: 4),
+                      horizontal: VyroDimensions.space4, vertical: 4),
                   secondary: _IconBadge(
                     icon: Icons.perm_media_outlined,
                     color: tokens.audio,
                   ),
                   title: Text(
                     'Indexar en Galería y Música',
-                    style: AuraTypography.label
+                    style: VyroTypography.label
                         .copyWith(fontSize: 15, color: tokens.textPrimary),
                   ),
                   subtitle: Text(
                     'Mostrar al instante en reproductores del sistema',
-                    style: AuraTypography.bodySmall
+                    style: VyroTypography.bodySmall
                         .copyWith(color: tokens.textSecondary),
                   ),
                   value: _scanMediaLibrary,
@@ -981,29 +931,29 @@ class _SettingsTabState extends State<SettingsTab> {
             ),
           ),
 
-          const SizedBox(height: AuraDimensions.space6),
+          const SizedBox(height: VyroDimensions.space6),
 
           // ── Red y sistema ──────────────────────────────────────────────────
           const _SectionHeader(label: 'Red y sistema'),
-          const SizedBox(height: AuraDimensions.space2),
-          AuraCard(
+          const SizedBox(height: VyroDimensions.space2),
+          VyroCard(
             child: Column(
               children: [
                 SwitchListTile.adaptive(
                   contentPadding: const EdgeInsets.symmetric(
-                      horizontal: AuraDimensions.space4, vertical: 4),
+                      horizontal: VyroDimensions.space4, vertical: 4),
                   secondary: _IconBadge(
                     icon: Icons.wifi_rounded,
                     color: tokens.video,
                   ),
                   title: Text(
                     'Solo descargar con Wi-Fi',
-                    style: AuraTypography.label
+                    style: VyroTypography.label
                         .copyWith(fontSize: 15, color: tokens.textPrimary),
                   ),
                   subtitle: Text(
                     'Pausa descargas si estás usando datos móviles',
-                    style: AuraTypography.bodySmall
+                    style: VyroTypography.bodySmall
                         .copyWith(color: tokens.textSecondary),
                   ),
                   value: _wifiOnly,
@@ -1015,19 +965,19 @@ class _SettingsTabState extends State<SettingsTab> {
                 Divider(height: 1, indent: 16, endIndent: 16, color: tokens.divider),
                 SwitchListTile.adaptive(
                   contentPadding: const EdgeInsets.symmetric(
-                      horizontal: AuraDimensions.space4, vertical: 4),
+                      horizontal: VyroDimensions.space4, vertical: 4),
                   secondary: _IconBadge(
                     icon: Icons.history_rounded,
                     color: tokens.primary,
                   ),
                   title: Text(
                     'Conservar historial',
-                    style: AuraTypography.label
+                    style: VyroTypography.label
                         .copyWith(fontSize: 15, color: tokens.textPrimary),
                   ),
                   subtitle: Text(
                     'Mantener descargas completadas al reiniciar',
-                    style: AuraTypography.bodySmall
+                    style: VyroTypography.bodySmall
                         .copyWith(color: tokens.textSecondary),
                   ),
                   value: _saveHistory,
@@ -1039,7 +989,7 @@ class _SettingsTabState extends State<SettingsTab> {
                 Divider(height: 1, indent: 16, endIndent: 16, color: tokens.divider),
                 ListTile(
                   contentPadding: const EdgeInsets.symmetric(
-                      horizontal: AuraDimensions.space4, vertical: 4),
+                      horizontal: VyroDimensions.space4, vertical: 4),
                   leading: _IconBadge(
                     icon: _storagePermissionGranted
                         ? Icons.verified_user_rounded
@@ -1049,14 +999,14 @@ class _SettingsTabState extends State<SettingsTab> {
                   ),
                   title: Text(
                     'Permiso de almacenamiento',
-                    style: AuraTypography.label
+                    style: VyroTypography.label
                         .copyWith(fontSize: 15, color: tokens.textPrimary),
                   ),
                   subtitle: Text(
                     _storagePermissionGranted
                         ? 'Concedido · Lectura y escritura lista'
                         : 'Toca para conceder acceso a carpetas',
-                    style: AuraTypography.bodySmall.copyWith(
+                    style: VyroTypography.bodySmall.copyWith(
                       color: _storagePermissionGranted
                           ? tokens.audio
                           : tokens.warning,
@@ -1064,7 +1014,7 @@ class _SettingsTabState extends State<SettingsTab> {
                   ),
                   trailing: Icon(
                     Icons.chevron_right_rounded,
-                    size: AuraDimensions.smallIconSize,
+                    size: VyroDimensions.smallIconSize,
                     color: tokens.textSecondary,
                   ),
                   onTap: () async {
@@ -1077,7 +1027,7 @@ class _SettingsTabState extends State<SettingsTab> {
                 Divider(height: 1, indent: 16, endIndent: 16, color: tokens.divider),
                 ListTile(
                   contentPadding: const EdgeInsets.symmetric(
-                      horizontal: AuraDimensions.space4, vertical: 4),
+                      horizontal: VyroDimensions.space4, vertical: 4),
                   leading: _IconBadge(
                     icon: Icons.battery_saver_rounded,
                     color: _batteryOptimizationIgnored
@@ -1086,14 +1036,14 @@ class _SettingsTabState extends State<SettingsTab> {
                   ),
                   title: Text(
                     'Segundo plano (Batería)',
-                    style: AuraTypography.label
+                    style: VyroTypography.label
                         .copyWith(fontSize: 15, color: tokens.textPrimary),
                   ),
                   subtitle: Text(
                     _batteryOptimizationIgnored
                         ? 'Sin restricciones · Descargas largas protegidas'
                         : 'Toca para evitar cierres en segundo plano',
-                    style: AuraTypography.bodySmall.copyWith(
+                    style: VyroTypography.bodySmall.copyWith(
                       color: _batteryOptimizationIgnored
                           ? tokens.audio
                           : tokens.warning,
@@ -1101,7 +1051,7 @@ class _SettingsTabState extends State<SettingsTab> {
                   ),
                   trailing: Icon(
                     Icons.chevron_right_rounded,
-                    size: AuraDimensions.smallIconSize,
+                    size: VyroDimensions.smallIconSize,
                     color: tokens.textSecondary,
                   ),
                   onTap: () async {
@@ -1114,30 +1064,30 @@ class _SettingsTabState extends State<SettingsTab> {
             ),
           ),
 
-          const SizedBox(height: AuraDimensions.space6),
+          const SizedBox(height: VyroDimensions.space6),
 
           // ── Reconocimiento Musical (Shazam) ─────────────────────────────────
           const _SectionHeader(label: 'Reconocimiento Musical (Shazam)'),
-          const SizedBox(height: AuraDimensions.space2),
-          AuraCard(
+          const SizedBox(height: VyroDimensions.space2),
+          VyroCard(
             child: Column(
               children: [
                 if (SettingsService.instance.hasCompileTimeShazamProxy) ...[
                   ListTile(
                     contentPadding: const EdgeInsets.symmetric(
-                        horizontal: AuraDimensions.space4, vertical: 4),
+                        horizontal: VyroDimensions.space4, vertical: 4),
                     leading: _IconBadge(
                       icon: Icons.graphic_eq_rounded,
                       color: tokens.audio,
                     ),
                     title: Text(
                       'Reconocimiento musical',
-                      style: AuraTypography.label
+                      style: VyroTypography.label
                           .copyWith(fontSize: 15, color: tokens.textPrimary),
                     ),
                     subtitle: Text(
                       'Integrado y listo para identificar canciones',
-                      style: AuraTypography.bodySmall
+                      style: VyroTypography.bodySmall
                           .copyWith(color: tokens.audio),
                     ),
                   ),
@@ -1169,7 +1119,7 @@ class _SettingsTabState extends State<SettingsTab> {
                   if (_shazamProvider == ShazamApiProvider.customProxy)
                     ListTile(
                       contentPadding: const EdgeInsets.symmetric(
-                          horizontal: AuraDimensions.space4, vertical: 4),
+                          horizontal: VyroDimensions.space4, vertical: 4),
                       leading: _IconBadge(
                         icon: Icons.dns_rounded,
                         color: (_shazamProxyUrl != null &&
@@ -1179,7 +1129,7 @@ class _SettingsTabState extends State<SettingsTab> {
                       ),
                       title: Text(
                         'URL del Proxy / Backend',
-                        style: AuraTypography.label
+                        style: VyroTypography.label
                             .copyWith(fontSize: 15, color: tokens.textPrimary),
                       ),
                       subtitle: Text(
@@ -1188,7 +1138,7 @@ class _SettingsTabState extends State<SettingsTab> {
                             : 'Toca para configurar tu endpoint seguro',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: AuraTypography.bodySmall.copyWith(
+                        style: VyroTypography.bodySmall.copyWith(
                           color: (_shazamProxyUrl != null &&
                                   _shazamProxyUrl!.isNotEmpty)
                               ? tokens.audio
@@ -1197,7 +1147,7 @@ class _SettingsTabState extends State<SettingsTab> {
                       ),
                       trailing: Icon(
                         Icons.edit_outlined,
-                        size: AuraDimensions.smallIconSize,
+                        size: VyroDimensions.smallIconSize,
                         color: tokens.primary,
                       ),
                       onTap: _editShazamProxyUrl,
@@ -1205,7 +1155,7 @@ class _SettingsTabState extends State<SettingsTab> {
                   else
                     ListTile(
                       contentPadding: const EdgeInsets.symmetric(
-                          horizontal: AuraDimensions.space4, vertical: 4),
+                          horizontal: VyroDimensions.space4, vertical: 4),
                       leading: _IconBadge(
                         icon: Icons.vpn_key_rounded,
                         color: (_shazamApiKey != null &&
@@ -1215,7 +1165,7 @@ class _SettingsTabState extends State<SettingsTab> {
                       ),
                       title: Text(
                         'RapidAPI Key (ShazamAPI)',
-                        style: AuraTypography.label
+                        style: VyroTypography.label
                             .copyWith(fontSize: 15, color: tokens.textPrimary),
                       ),
                       subtitle: Text(
@@ -1225,7 +1175,7 @@ class _SettingsTabState extends State<SettingsTab> {
                                     _shazamApiKey!.isNotEmpty)
                                 ? 'Configurada · ••••${_shazamApiKey!.length > 4 ? _shazamApiKey!.substring(_shazamApiKey!.length - 4) : ''}'
                                 : 'Sin configurar · Toca para pegar tu clave gratuita',
-                        style: AuraTypography.bodySmall.copyWith(
+                        style: VyroTypography.bodySmall.copyWith(
                           color: (_shazamApiKey != null &&
                                   _shazamApiKey!.isNotEmpty)
                               ? tokens.audio
@@ -1234,74 +1184,42 @@ class _SettingsTabState extends State<SettingsTab> {
                       ),
                       trailing: Icon(
                         Icons.edit_outlined,
-                        size: AuraDimensions.smallIconSize,
+                        size: VyroDimensions.smallIconSize,
                         color: tokens.primary,
                       ),
                       onTap: SettingsService.instance.hasCompileTimeShazamKey
                           ? null
                           : _editShazamApiKey,
                     ),
-                  Divider(
-                      height: 1,
-                      indent: 16,
-                      endIndent: 16,
-                      color: tokens.divider),
-                  ListTile(
-                    contentPadding: const EdgeInsets.symmetric(
-                        horizontal: AuraDimensions.space4, vertical: 4),
-                    leading: _IconBadge(
-                      icon: Icons.analytics_outlined,
-                      color: tokens.video,
-                    ),
-                    title: Text(
-                      'Consultas este mes',
-                      style: AuraTypography.label
-                          .copyWith(fontSize: 15, color: tokens.textPrimary),
-                    ),
-                    subtitle: Text(
-                      '$_recognitionUsageCount peticiones enviadas este mes',
-                      style: AuraTypography.bodySmall
-                          .copyWith(color: tokens.textSecondary),
-                    ),
-                    trailing: _recognitionUsageCount > 0
-                        ? TextButton(
-                            onPressed: () async {
-                              await SettingsService.instance
-                                  .resetRecognitionUsage();
-                            },
-                            child: const Text('Reiniciar'),
-                          )
-                        : null,
-                  ),
                 ],
               ],
             ),
           ),
 
-          const SizedBox(height: AuraDimensions.space6),
+          const SizedBox(height: VyroDimensions.space6),
 
           // ── About ───────────────────────────────────────────────────────────
           const _SectionHeader(label: 'Acerca de'),
-          const SizedBox(height: AuraDimensions.space2),
-          AuraCard(
+          const SizedBox(height: VyroDimensions.space2),
+          VyroCard(
             child: ListTile(
               contentPadding: const EdgeInsets.symmetric(
-                  horizontal: AuraDimensions.space4, vertical: 6),
-              leading: const AuraLogo(size: 32),
+                  horizontal: VyroDimensions.space4, vertical: 6),
+              leading: const VyroLogo(size: 32),
               title: Text(
                 AppConstants.appFullName,
-                style: AuraTypography.label
+                style: VyroTypography.label
                     .copyWith(fontSize: 15, color: tokens.textPrimary),
               ),
               subtitle: Text(
                 'v$_appVersion · ${AppConstants.appTagline}',
-                style: AuraTypography.metricSmall.copyWith(
+                style: VyroTypography.metricSmall.copyWith(
                   color: tokens.textSecondary,
                 ),
               ),
             ),
           ),
-          const SizedBox(height: AuraDimensions.space8),
+          const SizedBox(height: VyroDimensions.space8),
         ],
       ),
     );
@@ -1335,7 +1253,7 @@ class _PlayerPickerSheetState extends State<_PlayerPickerSheet> {
 
   @override
   Widget build(BuildContext context) {
-    final tokens = AuraThemeTokens.of(context);
+    final tokens = VyroThemeTokens.of(context);
     final isAudio = widget.mediaType == MediaType.audio;
 
     return SafeArea(
@@ -1356,22 +1274,22 @@ class _PlayerPickerSheetState extends State<_PlayerPickerSheet> {
                   margin: const EdgeInsets.only(bottom: 14),
                   decoration: BoxDecoration(
                     color: tokens.divider,
-                    borderRadius: AuraDimensions.radiusFull,
+                    borderRadius: VyroDimensions.radiusFull,
                   ),
                 ),
               ),
               Text(
                 isAudio ? 'Reproductor de Audio' : 'Reproductor de Video',
-                style: AuraTypography.headingSmall
+                style: VyroTypography.headingSmall
                     .copyWith(color: tokens.textPrimary),
               ),
               const SizedBox(height: 4),
               Text(
                 'Elige la app instalada con la que deseas abrir tus descargas.',
-                style: AuraTypography.bodySmall
+                style: VyroTypography.bodySmall
                     .copyWith(color: tokens.textSecondary),
               ),
-              const SizedBox(height: AuraDimensions.space4),
+              const SizedBox(height: VyroDimensions.space4),
               Flexible(
                 child: FutureBuilder<List<InstalledMediaPlayer>>(
                   future: _playersFuture,
@@ -1400,7 +1318,7 @@ class _PlayerPickerSheetState extends State<_PlayerPickerSheet> {
                             height: 38,
                             decoration: BoxDecoration(
                               color: tokens.primary.withValues(alpha: 0.14),
-                              borderRadius: AuraDimensions.radiusSmall,
+                              borderRadius: VyroDimensions.radiusSmall,
                             ),
                             child: Icon(
                               Icons.phone_android_rounded,
@@ -1410,12 +1328,12 @@ class _PlayerPickerSheetState extends State<_PlayerPickerSheet> {
                           ),
                           title: Text(
                             'Predeterminado del sistema',
-                            style: AuraTypography.label
+                            style: VyroTypography.label
                                 .copyWith(color: tokens.textPrimary),
                           ),
                           subtitle: Text(
                             'Usar selector o app por defecto de Android',
-                            style: AuraTypography.bodySmall
+                            style: VyroTypography.bodySmall
                                 .copyWith(color: tokens.textSecondary),
                           ),
                           trailing: widget.selectedPackage == null
@@ -1429,7 +1347,7 @@ class _PlayerPickerSheetState extends State<_PlayerPickerSheet> {
                             padding: const EdgeInsets.symmetric(vertical: 16),
                             child: Text(
                               'No se detectaron otros reproductores instalados.',
-                              style: AuraTypography.bodySmall
+                              style: VyroTypography.bodySmall
                                   .copyWith(color: tokens.textSecondary),
                             ),
                           ),
@@ -1438,7 +1356,7 @@ class _PlayerPickerSheetState extends State<_PlayerPickerSheet> {
                             contentPadding: const EdgeInsets.symmetric(
                                 horizontal: 8, vertical: 2),
                             leading: ClipRRect(
-                              borderRadius: AuraDimensions.radiusSmall,
+                              borderRadius: VyroDimensions.radiusSmall,
                               child: player.iconBytes != null
                                   ? Image.memory(
                                       player.iconBytes!,
@@ -1460,14 +1378,14 @@ class _PlayerPickerSheetState extends State<_PlayerPickerSheet> {
                             ),
                             title: Text(
                               player.appName,
-                              style: AuraTypography.label
+                              style: VyroTypography.label
                                   .copyWith(color: tokens.textPrimary),
                             ),
                             subtitle: Text(
                               player.packageName,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: AuraTypography.metricSmall.copyWith(
+                              style: VyroTypography.metricSmall.copyWith(
                                 fontSize: 11,
                                 color: tokens.textSecondary,
                               ),
@@ -1501,10 +1419,10 @@ class _SectionHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final tokens = AuraThemeTokens.of(context);
+    final tokens = VyroThemeTokens.of(context);
     return Text(
       label.toUpperCase(),
-      style: AuraTypography.bodySmall.copyWith(
+      style: VyroTypography.bodySmall.copyWith(
         fontSize: 11,
         fontWeight: FontWeight.w700,
         letterSpacing: 1.1,
@@ -1526,9 +1444,9 @@ class _IconBadge extends StatelessWidget {
       padding: const EdgeInsets.all(8),
       decoration: BoxDecoration(
         color: color.withValues(alpha: 0.14),
-        borderRadius: AuraDimensions.radiusSmall,
+        borderRadius: VyroDimensions.radiusSmall,
       ),
-      child: Icon(icon, color: color, size: AuraDimensions.smallIconSize),
+      child: Icon(icon, color: color, size: VyroDimensions.smallIconSize),
     );
   }
 }
@@ -1554,33 +1472,33 @@ class _DropdownRow<T> extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final tokens = AuraThemeTokens.of(context);
+    final tokens = VyroThemeTokens.of(context);
 
     return Padding(
       padding: const EdgeInsets.symmetric(
-          horizontal: AuraDimensions.space4, vertical: 10),
+          horizontal: VyroDimensions.space4, vertical: 10),
       child: Row(
         children: [
           _IconBadge(icon: icon, color: iconColor),
-          const SizedBox(width: AuraDimensions.space4),
+          const SizedBox(width: VyroDimensions.space4),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
                   title,
-                  style: AuraTypography.label
+                  style: VyroTypography.label
                       .copyWith(fontSize: 15, color: tokens.textPrimary),
                 ),
                 Text(
                   subtitle,
-                  style: AuraTypography.bodySmall
+                  style: VyroTypography.bodySmall
                       .copyWith(color: tokens.textSecondary),
                 ),
               ],
             ),
           ),
-          const SizedBox(width: AuraDimensions.space2),
+          const SizedBox(width: VyroDimensions.space2),
           DropdownButtonHideUnderline(
             child: DropdownButton<T>(
               value: value,
@@ -1588,9 +1506,9 @@ class _DropdownRow<T> extends StatelessWidget {
               icon: Icon(
                 Icons.keyboard_arrow_down_rounded,
                 color: tokens.primary,
-                size: AuraDimensions.smallIconSize,
+                size: VyroDimensions.smallIconSize,
               ),
-              style: AuraTypography.label.copyWith(
+              style: VyroTypography.label.copyWith(
                 fontSize: 13,
                 color: tokens.primary,
               ),
@@ -1627,20 +1545,20 @@ class _FolderTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final tokens = AuraThemeTokens.of(context);
+    final tokens = VyroThemeTokens.of(context);
 
     return ListTile(
       contentPadding: const EdgeInsets.symmetric(
-          horizontal: AuraDimensions.space4, vertical: 6),
+          horizontal: VyroDimensions.space4, vertical: 6),
       leading: _IconBadge(icon: icon, color: iconColor),
       title: Text(
         title,
-        style: AuraTypography.label
+        style: VyroTypography.label
             .copyWith(fontSize: 15, color: tokens.textPrimary),
       ),
       subtitle: Text(
         path.isEmpty ? 'Cargando...' : path,
-        style: AuraTypography.metricSmall.copyWith(
+        style: VyroTypography.metricSmall.copyWith(
           fontSize: 11,
           color: tokens.textSecondary,
         ),

@@ -1,17 +1,17 @@
 import 'dart:async';
 import 'dart:io';
 import 'package:http/http.dart' as http;
-import 'package:medias_download/core/constants/app_constants.dart';
-import 'package:medias_download/core/services/audio_extractor_service.dart';
-import 'package:medias_download/core/services/background_service.dart';
-import 'package:medias_download/core/services/native_platform_service.dart';
-import 'package:medias_download/core/services/notification_service.dart';
-import 'package:medias_download/core/services/settings_service.dart';
-import 'package:medias_download/core/services/storage_service.dart';
-import 'package:medias_download/core/utils/formatters.dart';
-import 'package:medias_download/features/downloader/data/datasources/generic_extractor.dart';
-import 'package:medias_download/features/downloader/data/datasources/youtube_extractor.dart';
-import 'package:medias_download/features/downloader/data/models/download_task.dart';
+import 'package:vyro/core/constants/app_constants.dart';
+import 'package:vyro/core/services/audio_extractor_service.dart';
+import 'package:vyro/core/services/background_service.dart';
+import 'package:vyro/core/services/native_platform_service.dart';
+import 'package:vyro/core/services/notification_service.dart';
+import 'package:vyro/core/services/settings_service.dart';
+import 'package:vyro/core/services/storage_service.dart';
+import 'package:vyro/core/utils/formatters.dart';
+import 'package:vyro/features/downloader/data/datasources/generic_extractor.dart';
+import 'package:vyro/features/downloader/data/datasources/youtube_extractor.dart';
+import 'package:vyro/features/downloader/data/models/download_task.dart';
 
 class _ActiveTaskExecution {
   StreamSubscription? subscription;
