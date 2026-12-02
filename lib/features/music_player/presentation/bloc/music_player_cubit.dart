@@ -72,7 +72,10 @@ class MusicPlayerCubit extends Cubit<MusicPlayerState> {
   final VyroAudioPlayerService _playerService;
   final Random _random = Random();
   StreamSubscription<NativePlayerStateEvent>? _stateSub;
+  StreamSubscription<String>? _remoteSub;
   Timer? _sleepTimer;
+  Timer? _eqPersistTimer;
+  bool _isSeeking = false;
 
   MusicPlayerCubit({
     VyroAudioPlayerService? playerService,
@@ -92,7 +95,20 @@ class MusicPlayerCubit extends Cubit<MusicPlayerState> {
           ),
         ) {
     _stateSub = _playerService.stateStream.listen(_onNativeStateChanged);
+    _remoteSub = _playerService.remoteCommandStream.listen(_onRemoteCommand);
     unawaited(_syncPersistedAudioEffectsToEngine());
+  }
+
+  void _onRemoteCommand(String cmd) {
+    if (isClosed) return;
+    switch (cmd) {
+      case 'next':
+        unawaited(nextTrack());
+      case 'previous':
+        unawaited(previousTrack());
+      case 'stop':
+        unawaited(stop());
+    }
   }
 
   Future<void> _syncPersistedAudioEffectsToEngine() async {
@@ -131,6 +147,8 @@ class MusicPlayerCubit extends Cubit<MusicPlayerState> {
       unawaited(_handleTrackCompleted());
       return;
     }
+
+    if (_isSeeking) return;
 
     emit(
       state.copyWith(
@@ -247,7 +265,14 @@ class MusicPlayerCubit extends Cubit<MusicPlayerState> {
           clearError: true,
         ),
       );
-      final nativeState = await _playerService.playFile(track.path);
+      final nativeState = await _playerService.playFile(
+        track.path,
+        title: track.title,
+        artist: track.displayArtist,
+        album: track.album,
+        artworkPath: track.artworkPath,
+        durationMs: track.durationMs,
+      );
       final eqInfo = await _playerService.getEqualizerInfo();
       await SettingsService.instance.recordRecentTrackPath(track.path);
       if (isClosed) return;
@@ -295,14 +320,22 @@ class MusicPlayerCubit extends Cubit<MusicPlayerState> {
   }
 
   Future<void> seekTo(Duration position) async {
-    final safePos = Duration(
-      milliseconds: position.inMilliseconds.clamp(
-        0,
-        max(0, state.duration.inMilliseconds),
-      ),
+    final maxDurMs = max(
+      state.duration.inMilliseconds,
+      state.currentTrack?.durationMs ?? 0,
     );
+    final safePos = Duration(
+      milliseconds: maxDurMs > 0
+          ? position.inMilliseconds.clamp(0, maxDurMs)
+          : max(0, position.inMilliseconds),
+    );
+    _isSeeking = true;
     emit(state.copyWith(position: safePos));
-    await _playerService.seekTo(safePos);
+    try {
+      await _playerService.seekTo(safePos);
+    } finally {
+      _isSeeking = false;
+    }
   }
 
   Future<void> nextTrack({bool fromAutoComplete = false}) async {
@@ -472,69 +505,71 @@ class MusicPlayerCubit extends Cubit<MusicPlayerState> {
     if (index < 0 || index >= updated.length) return;
     updated[index] = clamped;
 
-    await _playerService.setEqualizerEnabled(true);
-    await _playerService.setEqualizerBand(index, clamped);
-    await SettingsService.instance.setEqualizerEnabled(true);
-    await SettingsService.instance.setEqualizerPreset('Personalizado');
-    await SettingsService.instance.setEqualizerBandsMb(updated);
+    emit(
+      state.copyWith(
+        equalizerEnabled: true,
+        equalizerPresetName: 'Personalizado',
+        eqBandLevelsMb: updated,
+      ),
+    );
 
-    if (!isClosed) {
-      emit(
-        state.copyWith(
-          equalizerEnabled: true,
-          equalizerPresetName: 'Personalizado',
-          eqBandLevelsMb: updated,
-        ),
-      );
-    }
+    unawaited(_playerService.setEqualizerEnabled(true));
+    unawaited(_playerService.setEqualizerBand(index, clamped));
+    _scheduleEqPersist();
   }
 
   Future<void> setBassBoost(int strength) async {
     final clamped = strength.clamp(0, 1000);
-    await _playerService.setEqualizerEnabled(true);
-    await _playerService.setBassBoost(clamped);
-    await SettingsService.instance.setEqualizerEnabled(true);
-    await SettingsService.instance.setBassBoostStrength(clamped);
-    if (!isClosed) {
-      emit(
-        state.copyWith(
-          equalizerEnabled: true,
-          bassBoostStrength: clamped,
-        ),
-      );
-    }
+    emit(
+      state.copyWith(
+        equalizerEnabled: true,
+        bassBoostStrength: clamped,
+      ),
+    );
+    unawaited(_playerService.setEqualizerEnabled(true));
+    unawaited(_playerService.setBassBoost(clamped));
+    _scheduleEqPersist();
   }
 
   Future<void> setVirtualizer(int strength) async {
     final clamped = strength.clamp(0, 1000);
-    await _playerService.setEqualizerEnabled(true);
-    await _playerService.setVirtualizer(clamped);
-    await SettingsService.instance.setEqualizerEnabled(true);
-    await SettingsService.instance.setVirtualizerStrength(clamped);
-    if (!isClosed) {
-      emit(
-        state.copyWith(
-          equalizerEnabled: true,
-          virtualizerStrength: clamped,
-        ),
-      );
-    }
+    emit(
+      state.copyWith(
+        equalizerEnabled: true,
+        virtualizerStrength: clamped,
+      ),
+    );
+    unawaited(_playerService.setEqualizerEnabled(true));
+    unawaited(_playerService.setVirtualizer(clamped));
+    _scheduleEqPersist();
   }
 
   Future<void> setLoudnessGain(int gainMb) async {
     final clamped = gainMb.clamp(0, 1500);
-    await _playerService.setEqualizerEnabled(true);
-    await _playerService.setLoudnessGain(clamped);
-    await SettingsService.instance.setEqualizerEnabled(true);
-    await SettingsService.instance.setLoudnessGainMb(clamped);
-    if (!isClosed) {
-      emit(
-        state.copyWith(
-          equalizerEnabled: true,
-          loudnessGainMb: clamped,
-        ),
+    emit(
+      state.copyWith(
+        equalizerEnabled: true,
+        loudnessGainMb: clamped,
+      ),
+    );
+    unawaited(_playerService.setEqualizerEnabled(true));
+    unawaited(_playerService.setLoudnessGain(clamped));
+    _scheduleEqPersist();
+  }
+
+  void _scheduleEqPersist() {
+    _eqPersistTimer?.cancel();
+    _eqPersistTimer = Timer(const Duration(milliseconds: 160), () {
+      if (isClosed) return;
+      unawaited(SettingsService.instance.setEqualizerEnabled(state.equalizerEnabled));
+      unawaited(SettingsService.instance.setEqualizerPreset(state.equalizerPresetName));
+      unawaited(SettingsService.instance.setEqualizerBandsMb(state.eqBandLevelsMb));
+      unawaited(SettingsService.instance.setBassBoostStrength(state.bassBoostStrength));
+      unawaited(
+        SettingsService.instance.setVirtualizerStrength(state.virtualizerStrength),
       );
-    }
+      unawaited(SettingsService.instance.setLoudnessGainMb(state.loudnessGainMb));
+    });
   }
 
   Future<void> resetEqualizer() async {
@@ -583,7 +618,9 @@ class MusicPlayerCubit extends Cubit<MusicPlayerState> {
   @override
   Future<void> close() {
     _sleepTimer?.cancel();
+    _eqPersistTimer?.cancel();
     _stateSub?.cancel();
+    _remoteSub?.cancel();
     _playerService.dispose();
     return super.close();
   }

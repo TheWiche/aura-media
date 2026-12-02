@@ -36,6 +36,9 @@ class NativePlayerStateEvent {
 
 class EqualizerHardwareInfo {
   final bool supported;
+  final bool bassSupported;
+  final bool virtualizerSupported;
+  final bool loudnessSupported;
   final bool enabled;
   final int numberOfBands;
   final int minLevelMb;
@@ -49,6 +52,9 @@ class EqualizerHardwareInfo {
 
   const EqualizerHardwareInfo({
     this.supported = true,
+    this.bassSupported = true,
+    this.virtualizerSupported = true,
+    this.loudnessSupported = true,
     this.enabled = false,
     this.numberOfBands = 5,
     this.minLevelMb = -1500,
@@ -73,6 +79,9 @@ class EqualizerHardwareInfo {
 
     return EqualizerHardwareInfo(
       supported: map['supported'] as bool? ?? true,
+      bassSupported: map['bassSupported'] as bool? ?? true,
+      virtualizerSupported: map['virtualizerSupported'] as bool? ?? true,
+      loudnessSupported: map['loudnessSupported'] as bool? ?? true,
       enabled: map['enabled'] as bool? ?? false,
       numberOfBands: (map['numberOfBands'] as num?)?.toInt() ?? freqs.length,
       minLevelMb: (map['minLevelMb'] as num?)?.toInt() ?? -1500,
@@ -89,8 +98,16 @@ class EqualizerHardwareInfo {
 
 abstract class VyroAudioPlayerService {
   Stream<NativePlayerStateEvent> get stateStream;
+  Stream<String> get remoteCommandStream;
 
-  Future<NativePlayerStateEvent> playFile(String path);
+  Future<NativePlayerStateEvent> playFile(
+    String path, {
+    String? title,
+    String? artist,
+    String? album,
+    String? artworkPath,
+    int durationMs = 0,
+  });
   Future<NativePlayerStateEvent> pause();
   Future<NativePlayerStateEvent> resume();
   Future<NativePlayerStateEvent> seekTo(Duration position);
@@ -120,9 +137,14 @@ class NativeAndroidAudioPlayerService implements VyroAudioPlayerService {
 
   final StreamController<NativePlayerStateEvent> _stateController =
       StreamController<NativePlayerStateEvent>.broadcast();
+  final StreamController<String> _remoteCommandController =
+      StreamController<String>.broadcast();
 
   @override
   Stream<NativePlayerStateEvent> get stateStream => _stateController.stream;
+
+  @override
+  Stream<String> get remoteCommandStream => _remoteCommandController.stream;
 
   Future<dynamic> _handleCallback(MethodCall call) async {
     if (call.method == 'onPlayerStateChanged' && call.arguments is Map) {
@@ -130,18 +152,36 @@ class NativeAndroidAudioPlayerService implements VyroAudioPlayerService {
       if (!_stateController.isClosed) {
         _stateController.add(event);
       }
+    } else if (call.method == 'onRemoteCommand' && call.arguments is String) {
+      if (!_remoteCommandController.isClosed) {
+        _remoteCommandController.add(call.arguments as String);
+      }
     }
     return null;
   }
 
   @override
-  Future<NativePlayerStateEvent> playFile(String path) async {
+  Future<NativePlayerStateEvent> playFile(
+    String path, {
+    String? title,
+    String? artist,
+    String? album,
+    String? artworkPath,
+    int durationMs = 0,
+  }) async {
     if (!Platform.isAndroid) {
       return NativePlayerStateEvent(path: path, isPlaying: true);
     }
     final res = await _channel.invokeMethod<Map<dynamic, dynamic>>(
       'playFile',
-      {'path': path},
+      {
+        'path': path,
+        'title': title,
+        'artist': artist,
+        'album': album,
+        'artworkPath': artworkPath,
+        'durationMs': durationMs,
+      },
     );
     return res != null
         ? NativePlayerStateEvent.fromMap(res)
@@ -338,6 +378,9 @@ class NativeAndroidAudioPlayerService implements VyroAudioPlayerService {
     _channel.setMethodCallHandler(null);
     if (!_stateController.isClosed) {
       _stateController.close();
+    }
+    if (!_remoteCommandController.isClosed) {
+      _remoteCommandController.close();
     }
   }
 }

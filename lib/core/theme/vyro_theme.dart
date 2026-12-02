@@ -245,12 +245,15 @@ class VyroTheme {
         ),
       ),
       snackBarTheme: SnackBarThemeData(
-        backgroundColor: tokens.elevated,
+        backgroundColor: tokens.surface,
+        actionTextColor: scheme.primary,
         contentTextStyle:
             VyroTypography.bodyMedium.copyWith(color: tokens.textPrimary),
         behavior: SnackBarBehavior.floating,
-        shape: const RoundedRectangleBorder(
+        elevation: 0,
+        shape: RoundedRectangleBorder(
           borderRadius: VyroDimensions.radiusMedium,
+          side: BorderSide(color: tokens.border),
         ),
       ),
       dividerTheme: DividerThemeData(

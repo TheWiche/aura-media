@@ -185,7 +185,18 @@ class _MusicRecognitionSheetState extends State<MusicRecognitionSheet>
                   .read<MusicRecognitionCubit>()
                   .switchCaptureSource(source),
             ),
-            const SizedBox(height: 20),
+            if (isInternal) ...[
+              const SizedBox(height: 8),
+              Text(
+                'Android usa su diálogo estándar para acceder al audio interno · VYRO no graba tu pantalla',
+                textAlign: TextAlign.center,
+                style: VyroTypography.bodySmall.copyWith(
+                  fontSize: 11,
+                  color: tokens.textSecondary,
+                ),
+              ),
+            ],
+            const SizedBox(height: 16),
           ],
           AnimatedBuilder(
             animation: _pulseController,

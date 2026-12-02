@@ -182,6 +182,7 @@ class _LibraryTabState extends State<LibraryTab> {
     return BlocBuilder<DownloadBloc, DownloadState>(
       builder: (context, downloadState) {
         return BlocBuilder<MusicPlayerCubit, MusicPlayerState>(
+          buildWhen: (prev, curr) => prev.libraryTracks != curr.libraryTracks,
           builder: (context, playerState) {
             final allEntries = _buildEntries(
               downloadState.completedTasks,
@@ -333,39 +334,44 @@ class _LibraryTabState extends State<LibraryTab> {
                             ),
                           ),
                         )
-                      : ListView.separated(
+                      : ListView.builder(
                           padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
+                          itemExtent: 82,
                           itemCount: filtered.length,
-                          separatorBuilder: (_, _) => const SizedBox(height: 10),
                           itemBuilder: (context, index) {
                             final entry = filtered[index];
-                            return _LibraryTile(
-                              entry: entry,
-                              tokens: tokens,
-                              onTap: () => _openEntry(
-                                context,
-                                entry,
-                                playerState.libraryTracks,
-                              ),
-                              onShare: () async {
-                                if (entry.path.isEmpty) return;
-                                await SharePlus.instance.share(
-                                  ShareParams(
-                                    files: [XFile(entry.path)],
-                                    title: entry.title,
+                            return RepaintBoundary(
+                              child: Padding(
+                                padding: const EdgeInsets.only(bottom: 10),
+                                child: _LibraryTile(
+                                  entry: entry,
+                                  tokens: tokens,
+                                  onTap: () => _openEntry(
+                                    context,
+                                    entry,
+                                    playerState.libraryTracks,
                                   ),
-                                );
-                              },
-                              onDelete: entry.task != null
-                                  ? () {
-                                      context.read<DownloadBloc>().add(
-                                            RemoveTaskEvent(
-                                              entry.task!.id,
-                                              deletePhysicalFile: true,
-                                            ),
-                                          );
-                                    }
-                                  : null,
+                                  onShare: () async {
+                                    if (entry.path.isEmpty) return;
+                                    await SharePlus.instance.share(
+                                      ShareParams(
+                                        files: [XFile(entry.path)],
+                                        title: entry.title,
+                                      ),
+                                    );
+                                  },
+                                  onDelete: entry.task != null
+                                      ? () {
+                                          context.read<DownloadBloc>().add(
+                                                RemoveTaskEvent(
+                                                  entry.task!.id,
+                                                  deletePhysicalFile: true,
+                                                ),
+                                              );
+                                        }
+                                      : null,
+                                ),
+                              ),
                             );
                           },
                         ),
@@ -440,12 +446,25 @@ class _LibraryTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final isAudio = entry.mediaType == MediaType.audio;
     Widget? thumb;
-    if (entry.artworkPath != null && File(entry.artworkPath!).existsSync()) {
-      thumb = Image.file(File(entry.artworkPath!), fit: BoxFit.cover);
+    if (entry.artworkPath != null && entry.artworkPath!.isNotEmpty) {
+      thumb = Image.file(
+        File(entry.artworkPath!),
+        fit: BoxFit.cover,
+        cacheWidth: 96,
+        cacheHeight: 96,
+        gaplessPlayback: true,
+        errorBuilder: (_, _, _) => Icon(
+          isAudio ? Icons.music_note_rounded : Icons.videocam_outlined,
+          color: tokens.primary,
+          size: 22,
+        ),
+      );
     } else if (entry.thumbnailUrl != null && entry.thumbnailUrl!.isNotEmpty) {
       thumb = Image.network(
         entry.thumbnailUrl!,
         fit: BoxFit.cover,
+        cacheWidth: 96,
+        cacheHeight: 96,
         errorBuilder: (_, _, _) => Icon(
           isAudio ? Icons.music_note_rounded : Icons.videocam_outlined,
           color: tokens.primary,

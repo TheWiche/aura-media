@@ -128,18 +128,24 @@ class _MiniArtwork extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     Widget? image;
-    if (track.artworkPath != null && File(track.artworkPath!).existsSync()) {
+    if (track.artworkPath != null && track.artworkPath!.isNotEmpty) {
       image = Image.file(
         File(track.artworkPath!),
         width: 40,
         height: 40,
+        cacheWidth: 96,
+        cacheHeight: 96,
+        gaplessPlayback: true,
         fit: BoxFit.cover,
+        errorBuilder: (_, _, _) => _fallback(),
       );
     } else if (track.thumbnailUrl != null && track.thumbnailUrl!.isNotEmpty) {
       image = Image.network(
         track.thumbnailUrl!,
         width: 40,
         height: 40,
+        cacheWidth: 96,
+        cacheHeight: 96,
         fit: BoxFit.cover,
         errorBuilder: (_, _, _) => _fallback(),
       );

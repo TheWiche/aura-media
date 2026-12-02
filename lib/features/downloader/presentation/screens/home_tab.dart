@@ -11,6 +11,7 @@ import '../../../../core/theme/vyro_typography.dart';
 import '../../../../shared/widgets/vyro_button.dart';
 import '../../../../shared/widgets/vyro_card.dart';
 import '../../../../shared/widgets/vyro_format_selector.dart';
+import '../../../../shared/widgets/vyro_toast.dart';
 import '../../../music_recognition/data/models/recognized_track.dart';
 import '../../../music_recognition/presentation/bloc/music_recognition_cubit.dart';
 import '../../../music_recognition/presentation/widgets/music_recognition_sheet.dart';
@@ -152,12 +153,10 @@ class HomeTabState extends State<HomeTab> {
 
     final storageOk = await PermissionService.instance.requestStoragePermission();
     if (!storageOk && mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text(
-            'Concede permiso de almacenamiento para guardar archivos en tu dispositivo.',
-          ),
-        ),
+      VyroToast.show(
+        context,
+        'Concede permiso de almacenamiento para guardar archivos en tu dispositivo.',
+        isError: true,
       );
       return;
     }
@@ -197,14 +196,11 @@ class HomeTabState extends State<HomeTab> {
           ),
         );
 
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('Descargando "${track.title}" (${audioFmt.shortLabel})...'),
-        action: SnackBarAction(
-          label: 'Ver descargas',
-          onPressed: widget.onNavigateToQueue,
-        ),
-      ),
+    VyroToast.show(
+      context,
+      'Descargando "${track.title}" (${audioFmt.shortLabel})...',
+      actionLabel: 'Ver',
+      onAction: widget.onNavigateToQueue,
     );
   }
 
@@ -291,12 +287,10 @@ class HomeTabState extends State<HomeTab> {
 
     final storageOk = await PermissionService.instance.requestStoragePermission();
     if (!storageOk && mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text(
-            'Concede permiso de almacenamiento para guardar archivos en tu dispositivo.',
-          ),
-        ),
+      VyroToast.show(
+        context,
+        'Concede permiso de almacenamiento para guardar archivos en tu dispositivo.',
+        isError: true,
       );
       return;
     }
@@ -334,14 +328,11 @@ class HomeTabState extends State<HomeTab> {
         ? _selectedAudioFormat.shortLabel
         : (chosenVideo?.resolutionTag ?? _selectedQuality.shortLabel);
 
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('Añadido a descargas ($label)'),
-        action: SnackBarAction(
-          label: 'Ver descargas',
-          onPressed: widget.onNavigateToQueue,
-        ),
-      ),
+    VyroToast.show(
+      context,
+      'Añadido a descargas ($label)',
+      actionLabel: 'Ver',
+      onAction: widget.onNavigateToQueue,
     );
 
     setState(() {

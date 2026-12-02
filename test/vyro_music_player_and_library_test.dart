@@ -19,8 +19,11 @@ import 'package:vyro/features/music_player/presentation/widgets/vyro_equalizer_s
 class _FakeAudioPlayerService implements VyroAudioPlayerService {
   final StreamController<NativePlayerStateEvent> _ctrl =
       StreamController<NativePlayerStateEvent>.broadcast();
+  final StreamController<String> _remoteCtrl =
+      StreamController<String>.broadcast();
 
   String? lastPlayedPath;
+  String? lastPlayedTitle;
   bool paused = false;
   bool resumed = false;
   Duration? lastSeek;
@@ -33,17 +36,32 @@ class _FakeAudioPlayerService implements VyroAudioPlayerService {
   int loudnessGainMb = 0;
   double playbackSpeed = 1.0;
 
+  void emitRemoteCommand(String command) => _remoteCtrl.add(command);
+
   @override
   Stream<NativePlayerStateEvent> get stateStream => _ctrl.stream;
 
   @override
-  Future<NativePlayerStateEvent> playFile(String path) async {
+  Stream<String> get remoteCommandStream => _remoteCtrl.stream;
+
+  @override
+  Future<NativePlayerStateEvent> playFile(
+    String path, {
+    String? title,
+    String? artist,
+    String? album,
+    String? artworkPath,
+    int durationMs = 0,
+  }) async {
     lastPlayedPath = path;
+    lastPlayedTitle = title;
     final ev = NativePlayerStateEvent(
       path: path,
       isPlaying: true,
       position: Duration.zero,
-      duration: const Duration(minutes: 3, seconds: 40),
+      duration: durationMs > 0
+          ? Duration(milliseconds: durationMs)
+          : const Duration(minutes: 3, seconds: 40),
     );
     _ctrl.add(ev);
     return ev;
@@ -152,6 +170,7 @@ class _FakeAudioPlayerService implements VyroAudioPlayerService {
   @override
   void dispose() {
     _ctrl.close();
+    _remoteCtrl.close();
   }
 }
 
@@ -200,7 +219,26 @@ void main() {
 
       await cubit.nextTrack();
       expect(fakePlayer.lastPlayedPath, t2.path);
+      expect(fakePlayer.lastPlayedTitle, t2.title);
       expect(cubit.state.currentTrack?.title, 'Night Drive');
+
+      await cubit.seekTo(const Duration(seconds: 75));
+      expect(fakePlayer.lastSeek, const Duration(seconds: 75));
+      expect(cubit.state.position, const Duration(seconds: 75));
+
+      // First 'previous' at >3s resets to 0:00; second switches to previous track
+      fakePlayer.emitRemoteCommand('previous');
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(cubit.state.position, Duration.zero);
+
+      fakePlayer.emitRemoteCommand('previous');
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(fakePlayer.lastPlayedPath, t1.path);
+      expect(cubit.state.currentTrack?.title, 'Lost in Dreams');
+
+      fakePlayer.emitRemoteCommand('next');
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(fakePlayer.lastPlayedPath, t2.path);
 
       await cubit.toggleFavorite(t2.path);
       expect(cubit.state.favoritePaths, contains(t2.path));
@@ -381,6 +419,58 @@ void main() {
 
       expect(find.text('Biblioteca'), findsOneWidget);
       expect(find.text('Cancion Favorita'), findsOneWidget);
+    });
+
+    testWidgets('MusicTab renders and scrolls 500 tracks smoothly',
+        (tester) async {
+      final tracks = List<VyroAudioTrack>.generate(
+        500,
+        (i) => VyroAudioTrack(
+          path: '/storage/Music/track_$i.mp3',
+          title: 'Track $i',
+          artist: 'Artist ${i % 10}',
+          durationMs: 180000 + (i * 500),
+          modifiedMs: 1000000 - i,
+        ),
+      );
+      fakePlayer.scannedTracks = tracks;
+
+      final queueManager = DownloadQueueManager.isolated(
+        manageForegroundService: false,
+      );
+      final downloadBloc = DownloadBloc(
+        queueManager: queueManager,
+        useForegroundIsolate: false,
+      );
+      final playerCubit = MusicPlayerCubit(playerService: fakePlayer);
+      await playerCubit.refreshLibrary();
+
+      await tester.pumpWidget(
+        MultiBlocProvider(
+          providers: [
+            BlocProvider<DownloadBloc>(create: (_) => downloadBloc),
+            BlocProvider<MusicPlayerCubit>(create: (_) => playerCubit),
+          ],
+          child: MaterialApp(
+            theme: VyroTheme.buildDark(),
+            home: Scaffold(
+              body: MusicTab(
+                onGoToDownloads: () {},
+                onListenMusic: () {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Canciones (500)'));
+      await tester.pumpAndSettle();
+      expect(find.text('Track 0'), findsOneWidget);
+
+      await tester.fling(find.byType(ListView).first, const Offset(0, -1800), 3000);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
     });
   });
 }

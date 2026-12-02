@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:share_plus/share_plus.dart';
@@ -43,7 +44,6 @@ class _MusicTabState extends State<MusicTab> {
   _MusicSubTab _subTab = _MusicSubTab.player;
   final TextEditingController _searchController = TextEditingController();
   String _query = '';
-  double? _scrubValueMs;
 
   @override
   void dispose() {
@@ -92,6 +92,22 @@ class _MusicTabState extends State<MusicTab> {
             );
       },
       child: BlocBuilder<MusicPlayerCubit, MusicPlayerState>(
+        buildWhen: (prev, curr) =>
+            prev.libraryTracks != curr.libraryTracks ||
+            prev.currentIndex != curr.currentIndex ||
+            prev.queue != curr.queue ||
+            prev.isPlaying != curr.isPlaying ||
+            prev.shuffleEnabled != curr.shuffleEnabled ||
+            prev.repeatMode != curr.repeatMode ||
+            prev.favoritePaths != curr.favoritePaths ||
+            prev.recentPaths != curr.recentPaths ||
+            prev.isScanning != curr.isScanning ||
+            prev.errorMessage != curr.errorMessage ||
+            prev.playbackSpeed != curr.playbackSpeed ||
+            prev.sleepTimerRemainingSeconds !=
+                curr.sleepTimerRemainingSeconds ||
+            prev.sleepAfterCurrentTrack != curr.sleepAfterCurrentTrack ||
+            prev.equalizerEnabled != curr.equalizerEnabled,
         builder: (context, playerState) {
           final hasActiveTrack = playerState.currentTrack != null;
 
@@ -235,12 +251,6 @@ class _MusicTabState extends State<MusicTab> {
   ) {
     final track = state.currentTrack!;
     final isFav = state.favoritePaths.contains(track.path);
-    final totalMs = state.duration.inMilliseconds > 0
-        ? state.duration.inMilliseconds.toDouble()
-        : 1.0;
-    final sliderValueMs =
-        (_scrubValueMs ?? state.position.inMilliseconds.toDouble())
-            .clamp(0.0, totalMs);
 
     final speedLabel = state.playbackSpeed == state.playbackSpeed.roundToDouble()
         ? '${state.playbackSpeed.toStringAsFixed(0)}.0x'
@@ -324,55 +334,8 @@ class _MusicTabState extends State<MusicTab> {
               ),
               const SizedBox(height: 14),
 
-              // Mint Progress Slider + Timestamps
-              SliderTheme(
-                data: SliderTheme.of(context).copyWith(
-                  trackHeight: 4,
-                  thumbShape: const RoundSliderThumbShape(
-                    enabledThumbRadius: 6.5,
-                  ),
-                  overlayShape: const RoundSliderOverlayShape(
-                    overlayRadius: 14,
-                  ),
-                  activeTrackColor: tokens.primary,
-                  inactiveTrackColor: tokens.progressTrack,
-                  thumbColor: tokens.primary,
-                ),
-                child: Slider(
-                  value: sliderValueMs,
-                  min: 0,
-                  max: totalMs,
-                  onChanged: (val) => setState(() => _scrubValueMs = val),
-                  onChangeEnd: (val) {
-                    setState(() => _scrubValueMs = null);
-                    context
-                        .read<MusicPlayerCubit>()
-                        .seekTo(Duration(milliseconds: val.round()));
-                  },
-                ),
-              ),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 6),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text(
-                      Formatters.formatDuration(
-                        Duration(milliseconds: sliderValueMs.round()),
-                      ),
-                      style: VyroTypography.metricSmall.copyWith(
-                        color: tokens.textSecondary,
-                      ),
-                    ),
-                    Text(
-                      Formatters.formatDuration(state.duration),
-                      style: VyroTypography.metricSmall.copyWith(
-                        color: tokens.textSecondary,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
+              // Isolated Timeline Slider & Timestamps (updates on 250ms ticks without rebuilding list)
+              _VyroTimelineBar(tokens: tokens),
               const SizedBox(height: 14),
 
               // Main Transport Controls
@@ -730,29 +693,35 @@ class _MusicTabState extends State<MusicTab> {
                     ),
                   ),
                 )
-              : ListView.separated(
+              : ListView.builder(
                   padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
+                  itemExtent: 74,
                   itemCount: filtered.length,
-                  separatorBuilder: (_, _) => const SizedBox(height: 8),
                   itemBuilder: (context, index) {
                     final track = filtered[index];
                     final isActive = state.currentTrack?.path == track.path;
-                    return _TrackRow(
-                      track: track,
-                      isActive: isActive,
-                      isPlaying: isActive && state.isPlaying,
-                      isFavorite: state.favoritePaths.contains(track.path),
-                      tokens: tokens,
-                      onTap: () {
-                        context.read<MusicPlayerCubit>().playTrack(
-                              track,
-                              queue: filtered,
-                            );
-                        setState(() => _subTab = _MusicSubTab.player);
-                      },
-                      onFavoriteToggle: () => context
-                          .read<MusicPlayerCubit>()
-                          .toggleFavorite(track.path),
+                    return RepaintBoundary(
+                      child: Padding(
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: _TrackRow(
+                          key: ValueKey(track.path),
+                          track: track,
+                          isActive: isActive,
+                          isPlaying: isActive && state.isPlaying,
+                          isFavorite: state.favoritePaths.contains(track.path),
+                          tokens: tokens,
+                          onTap: () {
+                            context.read<MusicPlayerCubit>().playTrack(
+                                  track,
+                                  queue: filtered,
+                                );
+                            setState(() => _subTab = _MusicSubTab.player);
+                          },
+                          onFavoriteToggle: () => context
+                              .read<MusicPlayerCubit>()
+                              .toggleFavorite(track.path),
+                        ),
+                      ),
                     );
                   },
                 ),
@@ -1052,16 +1021,20 @@ class _MusicTabState extends State<MusicTab> {
     VyroThemeTokens tokens, {
     double iconSize = 24,
   }) {
-    if (track.artworkPath != null && File(track.artworkPath!).existsSync()) {
+    if (track.artworkPath != null && track.artworkPath!.isNotEmpty) {
       return Image.file(
         File(track.artworkPath!),
         fit: BoxFit.cover,
+        cacheWidth: 600,
+        gaplessPlayback: true,
+        errorBuilder: (_, _, _) => _defaultArtwork(tokens, iconSize),
       );
     }
     if (track.thumbnailUrl != null && track.thumbnailUrl!.isNotEmpty) {
       return Image.network(
         track.thumbnailUrl!,
         fit: BoxFit.cover,
+        cacheWidth: 600,
         errorBuilder: (_, _, _) => _defaultArtwork(tokens, iconSize),
       );
     }
@@ -1182,6 +1155,7 @@ class _TrackRow extends StatelessWidget {
   final VoidCallback onFavoriteToggle;
 
   const _TrackRow({
+    super.key,
     required this.track,
     required this.isActive,
     required this.isPlaying,
@@ -1194,12 +1168,25 @@ class _TrackRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     Widget? thumb;
-    if (track.artworkPath != null && File(track.artworkPath!).existsSync()) {
-      thumb = Image.file(File(track.artworkPath!), fit: BoxFit.cover);
+    if (track.artworkPath != null && track.artworkPath!.isNotEmpty) {
+      thumb = Image.file(
+        File(track.artworkPath!),
+        fit: BoxFit.cover,
+        cacheWidth: 96,
+        cacheHeight: 96,
+        gaplessPlayback: true,
+        errorBuilder: (_, _, _) => Icon(
+          isPlaying ? Icons.graphic_eq_rounded : Icons.music_note_rounded,
+          color: isActive ? tokens.primary : tokens.textSecondary,
+          size: 20,
+        ),
+      );
     } else if (track.thumbnailUrl != null && track.thumbnailUrl!.isNotEmpty) {
       thumb = Image.network(
         track.thumbnailUrl!,
         fit: BoxFit.cover,
+        cacheWidth: 96,
+        cacheHeight: 96,
         errorBuilder: (_, _, _) => Icon(
           isPlaying ? Icons.graphic_eq_rounded : Icons.music_note_rounded,
           color: isActive ? tokens.primary : tokens.textSecondary,
@@ -1295,6 +1282,105 @@ class _TrackRow extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+}
+
+class _VyroTimelineBar extends StatefulWidget {
+  final VyroThemeTokens tokens;
+
+  const _VyroTimelineBar({required this.tokens});
+
+  @override
+  State<_VyroTimelineBar> createState() => _VyroTimelineBarState();
+}
+
+class _VyroTimelineBarState extends State<_VyroTimelineBar> {
+  double? _scrubValueMs;
+  bool _isCommittingSeek = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return BlocBuilder<MusicPlayerCubit, MusicPlayerState>(
+      buildWhen: (prev, curr) =>
+          prev.position != curr.position ||
+          prev.duration != curr.duration ||
+          prev.currentTrack?.path != curr.currentTrack?.path,
+      builder: (context, state) {
+        final trackDurationMs = state.currentTrack?.durationMs ?? 0;
+        final resolvedDurationMs = math.max(
+          state.duration.inMilliseconds,
+          trackDurationMs,
+        );
+        final totalMs = resolvedDurationMs > 0 ? resolvedDurationMs.toDouble() : 1.0;
+        final sliderValueMs =
+            (_scrubValueMs ?? state.position.inMilliseconds.toDouble())
+                .clamp(0.0, totalMs);
+        final displayDuration = Duration(milliseconds: resolvedDurationMs);
+
+        return Column(
+          children: [
+            SliderTheme(
+              data: SliderTheme.of(context).copyWith(
+                trackHeight: 4,
+                thumbShape: const RoundSliderThumbShape(
+                  enabledThumbRadius: 7,
+                ),
+                overlayShape: const RoundSliderOverlayShape(
+                  overlayRadius: 15,
+                ),
+                activeTrackColor: widget.tokens.primary,
+                inactiveTrackColor: widget.tokens.progressTrack,
+                thumbColor: widget.tokens.primary,
+              ),
+              child: Slider(
+                value: sliderValueMs,
+                min: 0,
+                max: totalMs,
+                onChanged: resolvedDurationMs > 0
+                    ? (val) => setState(() => _scrubValueMs = val)
+                    : null,
+                onChangeEnd: (val) async {
+                  if (_isCommittingSeek || resolvedDurationMs <= 0) return;
+                  _isCommittingSeek = true;
+                  setState(() => _scrubValueMs = val);
+                  await context
+                      .read<MusicPlayerCubit>()
+                      .seekTo(Duration(milliseconds: val.round()));
+                  if (mounted) {
+                    setState(() {
+                      _scrubValueMs = null;
+                      _isCommittingSeek = false;
+                    });
+                  }
+                },
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text(
+                    Formatters.formatDuration(
+                      Duration(milliseconds: sliderValueMs.round()),
+                    ),
+                    style: VyroTypography.metricSmall.copyWith(
+                      color: widget.tokens.textSecondary,
+                    ),
+                  ),
+                  Text(
+                    Formatters.formatDuration(displayDuration),
+                    style: VyroTypography.metricSmall.copyWith(
+                      color: widget.tokens.textSecondary,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        );
+      },
     );
   }
 }
