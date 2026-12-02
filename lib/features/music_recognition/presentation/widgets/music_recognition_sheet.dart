@@ -160,7 +160,7 @@ class _MusicRecognitionSheetState extends State<MusicRecognitionSheet>
                 ),
               ),
               Text(
-                'ShazamAPI · ${state.monthlyUsageCount} consultas este mes',
+                'Escucha la música que suena a tu alrededor',
                 style: AuraTypography.bodySmall.copyWith(
                   color: tokens.textSecondary,
                   fontSize: 12,

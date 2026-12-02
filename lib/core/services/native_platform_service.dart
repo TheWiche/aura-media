@@ -182,12 +182,12 @@ class NativePlatformService {
 
   /// Reads versionName+versionCode from Android PackageInfo.
   Future<String> getAppVersion() async {
-    if (!Platform.isAndroid) return '1.6.0+15';
+    if (!Platform.isAndroid) return '1.6.1+16';
     try {
       final version = await _channel.invokeMethod<String>('getAppVersion');
-      return (version != null && version.isNotEmpty) ? version : '1.6.0+15';
+      return (version != null && version.isNotEmpty) ? version : '1.6.1+16';
     } catch (_) {
-      return '1.6.0+15';
+      return '1.6.1+16';
     }
   }
 

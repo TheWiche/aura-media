@@ -349,6 +349,42 @@ void main() {
       expect(track.youtubeUrl, 'https://www.youtube.com/watch?v=kJQP7kiw5Fk');
     });
 
+    test('Parses shazam-api-free real result.track envelope accurately', () {
+      final parsed = ShazamRecognitionService.parseShazamResponse({
+        'status': true,
+        'result': {
+          'matches': [
+            {'id': '624285468', 'offset': 148.98}
+          ],
+          'location': {'accuracy': 0.01},
+          'timestamp': 887536158,
+          'track': {
+            'layout': '5',
+            'type': 'MUSIC',
+            'key': '503576063',
+            'title': 'Blinding Lights',
+            'subtitle': 'The Weeknd',
+            'images': {
+              'coverart': 'https://example.com/blinding.jpg',
+              'coverarthq': 'https://example.com/blinding_hq.jpg',
+            },
+            'share': {
+              'href': 'https://www.shazam.com/track/503576063/blinding-lights',
+            },
+          },
+        },
+      });
+
+      expect(parsed, isNotNull);
+      expect(parsed!.title, 'Blinding Lights');
+      expect(parsed.artist, 'The Weeknd');
+      expect(parsed.coverArtUrl, 'https://example.com/blinding_hq.jpg');
+      expect(
+        parsed.shazamUrl,
+        'https://www.shazam.com/track/503576063/blinding-lights',
+      );
+    });
+
     test('Maps HTTP 429 quota exceeded and empty match clearly', () async {
       await SettingsService.instance.setShazamApiKey('my-key');
       final quotaService = ShazamRecognitionService(
@@ -557,6 +593,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 200));
 
       expect(find.text('Identificar canción'), findsOneWidget);
+      expect(find.textContaining('consultas este mes'), findsNothing);
       expect(cubit.state.status, RecognitionStatus.recording);
 
       // Advance recording past 2.5s and tap "Analizar ya" in the UI

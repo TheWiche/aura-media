@@ -65,7 +65,7 @@ class _SettingsTabState extends State<SettingsTab> {
 
   bool _storagePermissionGranted = false;
   bool _batteryOptimizationIgnored = false;
-  String _appVersion = '1.6.0+15';
+  String _appVersion = '1.6.1+16';
 
   @override
   void initState() {
@@ -1131,12 +1131,12 @@ class _SettingsTabState extends State<SettingsTab> {
                       color: tokens.audio,
                     ),
                     title: Text(
-                      'Reconocimiento integrado',
+                      'Reconocimiento musical',
                       style: AuraTypography.label
                           .copyWith(fontSize: 15, color: tokens.textPrimary),
                     ),
                     subtitle: Text(
-                      'Listo para usar mediante servidor seguro de Aura',
+                      'Integrado y listo para identificar canciones',
                       style: AuraTypography.bodySmall
                           .copyWith(color: tokens.audio),
                     ),
@@ -1241,35 +1241,39 @@ class _SettingsTabState extends State<SettingsTab> {
                           ? null
                           : _editShazamApiKey,
                     ),
+                  Divider(
+                      height: 1,
+                      indent: 16,
+                      endIndent: 16,
+                      color: tokens.divider),
+                  ListTile(
+                    contentPadding: const EdgeInsets.symmetric(
+                        horizontal: AuraDimensions.space4, vertical: 4),
+                    leading: _IconBadge(
+                      icon: Icons.analytics_outlined,
+                      color: tokens.video,
+                    ),
+                    title: Text(
+                      'Consultas este mes',
+                      style: AuraTypography.label
+                          .copyWith(fontSize: 15, color: tokens.textPrimary),
+                    ),
+                    subtitle: Text(
+                      '$_recognitionUsageCount peticiones enviadas este mes',
+                      style: AuraTypography.bodySmall
+                          .copyWith(color: tokens.textSecondary),
+                    ),
+                    trailing: _recognitionUsageCount > 0
+                        ? TextButton(
+                            onPressed: () async {
+                              await SettingsService.instance
+                                  .resetRecognitionUsage();
+                            },
+                            child: const Text('Reiniciar'),
+                          )
+                        : null,
+                  ),
                 ],
-                Divider(height: 1, indent: 16, endIndent: 16, color: tokens.divider),
-                ListTile(
-                  contentPadding: const EdgeInsets.symmetric(
-                      horizontal: AuraDimensions.space4, vertical: 4),
-                  leading: _IconBadge(
-                    icon: Icons.analytics_outlined,
-                    color: tokens.video,
-                  ),
-                  title: Text(
-                    'Consultas este mes',
-                    style: AuraTypography.label
-                        .copyWith(fontSize: 15, color: tokens.textPrimary),
-                  ),
-                  subtitle: Text(
-                    '$_recognitionUsageCount peticiones enviadas este mes',
-                    style: AuraTypography.bodySmall
-                        .copyWith(color: tokens.textSecondary),
-                  ),
-                  trailing: _recognitionUsageCount > 0
-                      ? TextButton(
-                          onPressed: () async {
-                            await SettingsService.instance
-                                .resetRecognitionUsage();
-                          },
-                          child: const Text('Reiniciar'),
-                        )
-                      : null,
-                ),
               ],
             ),
           ),

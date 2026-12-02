@@ -308,19 +308,31 @@ class ShazamRecognitionService {
     }
 
     // 2. Standard Shazam / Shazam-Core / Shazam-API-Free shapes
-    dynamic rawTrack = json['track'] ?? json['result'];
+    dynamic rawTrack = json['track'];
+    if (rawTrack == null && json['result'] is Map<String, dynamic>) {
+      final resultObj = json['result'] as Map<String, dynamic>;
+      rawTrack = resultObj['track'] ??
+          (resultObj['title'] != null ? resultObj : null);
+    }
+    if (rawTrack == null && json['data'] is Map<String, dynamic>) {
+      final dataObj = json['data'] as Map<String, dynamic>;
+      rawTrack = dataObj['track'] ??
+          (dataObj['title'] != null ? dataObj : null);
+    }
     if (rawTrack == null && json['matches'] is List) {
       final matches = json['matches'] as List;
       if (matches.isNotEmpty && matches.first is Map<String, dynamic>) {
         final firstMatch = matches.first as Map<String, dynamic>;
-        rawTrack = firstMatch['track'] ?? firstMatch;
+        rawTrack = firstMatch['track'] ??
+            (firstMatch['title'] != null ? firstMatch : null);
       }
     }
     if (rawTrack == null && json['results'] is List) {
       final results = json['results'] as List;
       if (results.isNotEmpty && results.first is Map<String, dynamic>) {
         final firstRes = results.first as Map<String, dynamic>;
-        rawTrack = firstRes['track'] ?? firstRes;
+        rawTrack = firstRes['track'] ??
+            (firstRes['title'] != null ? firstRes : null);
       }
     }
     if (rawTrack is! Map<String, dynamic>) {
