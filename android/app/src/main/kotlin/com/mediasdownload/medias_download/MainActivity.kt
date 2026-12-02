@@ -8,11 +8,13 @@ import io.flutter.embedding.engine.FlutterEngine
 class MainActivity : FlutterActivity() {
     private var nativeBridge: NativeBridge? = null
     private var pendingOpenUrl: String? = null
+    private var pendingQuickAction: String? = null
 
     override fun getCachedEngineGroupId(): String = AuraApplication.ENGINE_GROUP_ID
 
     override fun onCreate(savedInstanceState: Bundle?) {
         extractOpenUrl(intent)?.let { pendingOpenUrl = it }
+        extractQuickAction(intent)?.let { pendingQuickAction = it }
         super.onCreate(savedInstanceState)
     }
 
@@ -22,6 +24,10 @@ class MainActivity : FlutterActivity() {
         extractOpenUrl(intent)?.let { url ->
             pendingOpenUrl = url
             nativeBridge?.notifyOpenMainUrl(url)
+        }
+        extractQuickAction(intent)?.let { action ->
+            pendingQuickAction = action
+            nativeBridge?.notifyQuickAction(action)
         }
     }
 
@@ -34,6 +40,11 @@ class MainActivity : FlutterActivity() {
                 val url = pendingOpenUrl
                 pendingOpenUrl = null
                 url
+            },
+            quickActionProvider = {
+                val action = pendingQuickAction
+                pendingQuickAction = null
+                action
             }
         ).also {
             it.attachToEngine(flutterEngine)
@@ -57,5 +68,13 @@ class MainActivity : FlutterActivity() {
         if (intent == null) return null
         val url = intent.getStringExtra(NativeBridge.EXTRA_OPEN_URL)
         return if (!url.isNullOrBlank()) url else null
+    }
+
+    private fun extractQuickAction(intent: Intent?): String? {
+        return when (intent?.action) {
+            NativeBridge.ACTION_PASTE_AND_ANALYZE -> "paste_and_analyze"
+            NativeBridge.ACTION_LISTEN_MUSIC -> "listen_music"
+            else -> null
+        }
     }
 }

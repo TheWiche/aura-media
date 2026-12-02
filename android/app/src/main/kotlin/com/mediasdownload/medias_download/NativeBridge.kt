@@ -42,12 +42,15 @@ class NativeBridge(
     private val sharePayloadProvider: (() -> String?)? = null,
     private val onCloseShareModal: (() -> Unit)? = null,
     private val mainOpenUrlProvider: (() -> String?)? = null,
+    private val quickActionProvider: (() -> String?)? = null,
 ) {
     companion object {
         const val AUDIO_CHANNEL = "com.mediasdownload/audio_extractor"
         const val NATIVE_CHANNEL = "com.mediasdownload/native"
         const val REQUEST_PICK_DIRECTORY = 41091
         const val EXTRA_OPEN_URL = "com.mediasdownload.EXTRA_OPEN_URL"
+        const val ACTION_PASTE_AND_ANALYZE = "com.mediasdownload.ACTION_PASTE_AND_ANALYZE"
+        const val ACTION_LISTEN_MUSIC = "com.mediasdownload.ACTION_LISTEN_MUSIC"
 
         private val backgroundExecutor = Executors.newSingleThreadExecutor()
     }
@@ -97,6 +100,12 @@ class NativeBridge(
     fun notifyOpenMainUrl(url: String) {
         mainHandler.post {
             nativeChannel?.invokeMethod("onOpenMainUrl", url)
+        }
+    }
+
+    fun notifyQuickAction(action: String) {
+        mainHandler.post {
+            nativeChannel?.invokeMethod("onQuickAction", action)
         }
     }
 
@@ -306,6 +315,10 @@ class NativeBridge(
 
             "getMainOpenUrl" -> {
                 result.success(mainOpenUrlProvider?.invoke())
+            }
+
+            "getPendingQuickAction" -> {
+                result.success(quickActionProvider?.invoke())
             }
 
             "saveToMediaStore" -> {

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="aura_widget_description">Acciones rápidas: analizar enlace copiado o identificar canción</string>
+    <string name="shortcut_paste_short">Analizar copiado</string>
+    <string name="shortcut_paste_long">Analizar enlace copiado</string>
+    <string name="shortcut_listen_short">Escuchar canción</string>
+    <string name="shortcut_listen_long">Identificar canción con micrófono</string>
+</resources>

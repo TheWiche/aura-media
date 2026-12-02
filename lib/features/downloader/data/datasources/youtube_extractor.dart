@@ -1354,20 +1354,195 @@ class YoutubeExtractor {
     final primaryQuery = cleanArtist.isNotEmpty
         ? '$cleanArtist - $cleanTitle Official Audio'
         : '$cleanTitle Official Audio';
+    final fallbackQuery =
+        cleanArtist.isNotEmpty ? '$cleanArtist $cleanTitle' : cleanTitle;
 
-    final results = await _yt.search
-        .search(primaryQuery)
-        .timeout(const Duration(seconds: 10));
+    // 1. Fast Innertube JSON search (avoids mobile HTML scraping returning 0 results)
+    for (final query in [primaryQuery, fallbackQuery]) {
+      final candidates = await _searchInnertubeCandidates(query);
+      if (candidates.isNotEmpty) {
+        return _pickBestSearchMatch(
+          candidates,
+          cleanArtist: cleanArtist,
+          cleanTitle: cleanTitle,
+        );
+      }
+    }
 
-    final candidates = results.where((v) => !v.isLive).take(10).toList();
-    if (candidates.isEmpty) return null;
+    // 2. Fallback via youtube_explode_dart SearchClient
+    try {
+      final results = await _yt.search
+          .search(fallbackQuery)
+          .timeout(const Duration(seconds: 8));
+      final candidates = results
+          .where((v) => !v.isLive)
+          .take(10)
+          .map(
+            (v) => YoutubeSearchMatch(
+              url: 'https://www.youtube.com/watch?v=${v.id.value}',
+              title: v.title,
+              author: v.author,
+              duration: v.duration,
+            ),
+          )
+          .toList();
+      if (candidates.isNotEmpty) {
+        return _pickBestSearchMatch(
+          candidates,
+          cleanArtist: cleanArtist,
+          cleanTitle: cleanTitle,
+        );
+      }
+    } catch (_) {}
 
+    return null;
+  }
+
+  Future<List<YoutubeSearchMatch>> _searchInnertubeCandidates(
+    String query,
+  ) async {
+    try {
+      final res = await _httpClient
+          .post(
+            Uri.parse(
+              'https://www.youtube.com/youtubei/v1/search?prettyPrint=false',
+            ),
+            headers: const {
+              'Content-Type': 'application/json',
+              'Origin': 'https://www.youtube.com',
+              'Referer': 'https://www.youtube.com/',
+            },
+            body: jsonEncode({
+              'context': {
+                'client': {
+                  'clientName': 'WEB',
+                  'clientVersion': '2.20241126.01.00',
+                  'hl': 'es',
+                  'gl': 'US',
+                },
+              },
+              'query': query,
+            }),
+          )
+          .timeout(const Duration(seconds: 7));
+
+      if (res.statusCode != 200 || res.body.isEmpty) return const [];
+      final decoded = jsonDecode(res.body);
+      if (decoded is! Map<String, dynamic>) return const [];
+      return parseInnertubeSearchResults(decoded);
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  /// Extracts video candidates from YouTube's Innertube `/youtubei/v1/search` JSON.
+  static List<YoutubeSearchMatch> parseInnertubeSearchResults(
+    Map<String, dynamic> root,
+  ) {
+    final matches = <YoutubeSearchMatch>[];
+    final seenIds = <String>{};
+
+    void walk(dynamic node) {
+      if (matches.length >= 12) return;
+      if (node is Map<String, dynamic>) {
+        final vr = node['videoRenderer'];
+        if (vr is Map<String, dynamic>) {
+          final videoId = (vr['videoId'] as String?)?.trim() ?? '';
+          if (videoId.length == 11 && seenIds.add(videoId)) {
+            final isLive = _isInnertubeLive(vr);
+            if (!isLive) {
+              final title = _extractRunsText(vr['title']);
+              final author = _extractRunsText(vr['ownerText']) ??
+                  _extractRunsText(vr['longBylineText']) ??
+                  'YouTube';
+              final lengthText = (vr['lengthText'] is Map<String, dynamic>)
+                  ? (vr['lengthText']['simpleText'] as String?)
+                  : null;
+              if (title != null && title.isNotEmpty) {
+                matches.add(
+                  YoutubeSearchMatch(
+                    url: 'https://www.youtube.com/watch?v=$videoId',
+                    title: title,
+                    author: author,
+                    duration: _parseClockDuration(lengthText),
+                  ),
+                );
+              }
+            }
+          }
+          return;
+        }
+        for (final value in node.values) {
+          walk(value);
+        }
+      } else if (node is List) {
+        for (final item in node) {
+          walk(item);
+        }
+      }
+    }
+
+    walk(root);
+    return matches;
+  }
+
+  static String? _extractRunsText(dynamic node) {
+    if (node is! Map<String, dynamic>) return null;
+    final simple = node['simpleText'];
+    if (simple is String && simple.trim().isNotEmpty) return simple.trim();
+    final runs = node['runs'];
+    if (runs is List) {
+      final buf = StringBuffer();
+      for (final r in runs) {
+        if (r is Map<String, dynamic> && r['text'] is String) {
+          buf.write(r['text']);
+        }
+      }
+      final joined = buf.toString().trim();
+      if (joined.isNotEmpty) return joined;
+    }
+    return null;
+  }
+
+  static bool _isInnertubeLive(Map<String, dynamic> vr) {
+    final badges = vr['badges'];
+    if (badges is List) {
+      for (final b in badges) {
+        if (b is Map<String, dynamic>) {
+          final style = b['metadataBadgeRenderer']?['style'] as String? ?? '';
+          if (style.contains('LIVE')) return true;
+        }
+      }
+    }
+    return vr['lengthText'] == null;
+  }
+
+  static Duration? _parseClockDuration(String? text) {
+    if (text == null || text.trim().isEmpty) return null;
+    final parts = text.trim().split(':').map(int.tryParse).toList();
+    if (parts.any((p) => p == null)) return null;
+    if (parts.length == 2) {
+      return Duration(minutes: parts[0]!, seconds: parts[1]!);
+    }
+    if (parts.length == 3) {
+      return Duration(hours: parts[0]!, minutes: parts[1]!, seconds: parts[2]!);
+    }
+    return null;
+  }
+
+  static YoutubeSearchMatch _pickBestSearchMatch(
+    List<YoutubeSearchMatch> candidates, {
+    required String cleanArtist,
+    required String cleanTitle,
+  }) {
     final titleLower = cleanTitle.toLowerCase();
     final artistLower = cleanArtist.toLowerCase();
+    final primaryArtist =
+        artistLower.split(RegExp(r'[,&]|feat\.?|ft\.?')).first.trim();
     final wantsRemix = titleLower.contains('remix');
     final wantsLive = titleLower.contains('live') || titleLower.contains('vivo');
 
-    Video? best;
+    YoutubeSearchMatch best = candidates.first;
     int bestScore = -9999;
 
     for (final video in candidates) {
@@ -1377,14 +1552,14 @@ class YoutubeExtractor {
       final dur = video.duration;
 
       if (dur != null && dur.inSeconds < 35) {
-        score -= 40; // Avoid YouTube Shorts / snippets
+        score -= 40;
       } else if (dur != null && dur.inSeconds <= 600) {
         score += 10;
       }
 
       if (cleanTitle.isNotEmpty && vTitle.contains(titleLower)) score += 35;
-      if (cleanArtist.isNotEmpty &&
-          (vTitle.contains(artistLower) || vAuthor.contains(artistLower))) {
+      if (primaryArtist.isNotEmpty &&
+          (vTitle.contains(primaryArtist) || vAuthor.contains(primaryArtist))) {
         score += 25;
       }
 
@@ -1416,13 +1591,7 @@ class YoutubeExtractor {
       }
     }
 
-    final chosen = best ?? candidates.first;
-    return YoutubeSearchMatch(
-      url: 'https://www.youtube.com/watch?v=${chosen.id.value}',
-      title: chosen.title,
-      author: chosen.author,
-      duration: chosen.duration,
-    );
+    return best;
   }
 
   void close() {

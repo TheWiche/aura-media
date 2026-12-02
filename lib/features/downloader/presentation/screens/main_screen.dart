@@ -52,6 +52,15 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
         });
       }
     });
+
+    NativePlatformService.instance.setQuickActionHandler(_handleQuickAction);
+    NativePlatformService.instance.getPendingQuickAction().then((action) {
+      if (action != null && action.isNotEmpty) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          _handleQuickAction(action);
+        });
+      }
+    });
   }
 
   void _openIncomingUrlInHome(String url) {
@@ -60,6 +69,21 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
       _currentIndex = 0;
     });
     _homeTabKey.currentState?.handleIncomingUrl(url);
+  }
+
+  void _handleQuickAction(String action) {
+    if (!mounted) return;
+    setState(() {
+      _currentIndex = 0;
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (action == 'paste_and_analyze') {
+        _homeTabKey.currentState?.pasteAndAnalyzeFromClipboard();
+      } else if (action == 'listen_music') {
+        _homeTabKey.currentState?.openMusicRecognition();
+      }
+    });
   }
 
   @override
@@ -166,6 +190,22 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
                     ),
                   ),
                 ),
+              IconButton(
+                tooltip: 'Analizar enlace copiado',
+                onPressed: () => _handleQuickAction('paste_and_analyze'),
+                icon: Icon(
+                  Icons.content_paste_go_rounded,
+                  color: tokens.textSecondary,
+                ),
+              ),
+              IconButton(
+                tooltip: 'Identificar canción',
+                onPressed: () => _handleQuickAction('listen_music'),
+                icon: Icon(
+                  Icons.mic_rounded,
+                  color: tokens.primary,
+                ),
+              ),
               IconButton(
                 tooltip: 'Ajustes',
                 onPressed: () => _onTabSelected(3),

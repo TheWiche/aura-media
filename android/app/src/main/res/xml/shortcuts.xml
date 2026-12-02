@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="aura_paste_analyze"
+        android:enabled="true"
+        android:icon="@drawable/ic_aura_clipboard_shortcut"
+        android:shortcutShortLabel="@string/shortcut_paste_short"
+        android:shortcutLongLabel="@string/shortcut_paste_long">
+        <intent
+            android:action="com.mediasdownload.ACTION_PASTE_AND_ANALYZE"
+            android:targetPackage="com.mediasdownload.medias_download"
+            android:targetClass="com.mediasdownload.medias_download.MainActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="aura_listen_music"
+        android:enabled="true"
+        android:icon="@drawable/ic_aura_mic_shortcut"
+        android:shortcutShortLabel="@string/shortcut_listen_short"
+        android:shortcutLongLabel="@string/shortcut_listen_long">
+        <intent
+            android:action="com.mediasdownload.ACTION_LISTEN_MUSIC"
+            android:targetPackage="com.mediasdownload.medias_download"
+            android:targetClass="com.mediasdownload.medias_download.MainActivity" />
+    </shortcut>
+</shortcuts>

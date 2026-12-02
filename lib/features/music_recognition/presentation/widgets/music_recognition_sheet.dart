@@ -221,7 +221,7 @@ class _MusicRecognitionSheetState extends State<MusicRecognitionSheet>
         ),
         const SizedBox(height: AuraDimensions.space1),
         Text(
-          'Grabaremos un fragmento de 6 segundos para encontrar la canción y enviarla directo al descargador.',
+          'Grabaremos un fragmento corto para encontrar la canción y enviarla directo al descargador.',
           textAlign: TextAlign.center,
           style: AuraTypography.bodySmall.copyWith(
             color: tokens.textSecondary,

@@ -43,6 +43,9 @@
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
         </activity>
 
         <!-- Translucent Quick Share Modal Activity: opens directly over YouTube/Browsers -->
@@ -92,6 +95,18 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/aura_file_paths" />
         </provider>
+        <!-- Android Home Screen Quick Actions Widget -->
+        <receiver
+            android:name=".AuraQuickWidgetProvider"
+            android:exported="true"
+            android:label="Aura Acciones Rápidas">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/aura_quick_widget_info" />
+        </receiver>
     </application>
     <!-- Required to query activities that can process text and installed audio/video players -->
     <queries>

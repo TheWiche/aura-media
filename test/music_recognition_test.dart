@@ -385,6 +385,65 @@ void main() {
       );
     });
 
+    test('Parses YouTube Innertube JSON search results cleanly', () {
+      final results = YoutubeExtractor.parseInnertubeSearchResults({
+        'contents': {
+          'twoColumnSearchResultsRenderer': {
+            'primaryContents': {
+              'sectionListRenderer': {
+                'contents': [
+                  {
+                    'itemSectionRenderer': {
+                      'contents': [
+                        {
+                          'videoRenderer': {
+                            'videoId': 'kJQP7kiw5Fk',
+                            'title': {
+                              'runs': [
+                                {'text': 'Luis Fonsi - Despacito ft. Daddy Yankee'}
+                              ]
+                            },
+                            'ownerText': {
+                              'runs': [
+                                {'text': 'Luis Fonsi'}
+                              ]
+                            },
+                            'lengthText': {'simpleText': '4:42'},
+                          },
+                        },
+                        {
+                          'videoRenderer': {
+                            'videoId': 'live1234567',
+                            'title': {
+                              'runs': [
+                                {'text': 'Despacito Live Stream'}
+                              ]
+                            },
+                            'badges': [
+                              {
+                                'metadataBadgeRenderer': {
+                                  'style': 'BADGE_STYLE_TYPE_LIVE_NOW'
+                                }
+                              }
+                            ],
+                          },
+                        },
+                      ],
+                    },
+                  }
+                ],
+              },
+            },
+          },
+        },
+      });
+
+      expect(results.length, 1);
+      expect(results.first.url, 'https://www.youtube.com/watch?v=kJQP7kiw5Fk');
+      expect(results.first.title, 'Luis Fonsi - Despacito ft. Daddy Yankee');
+      expect(results.first.duration, const Duration(minutes: 4, seconds: 42));
+    });
+
     test('Maps HTTP 429 quota exceeded and empty match clearly', () async {
       await SettingsService.instance.setShazamApiKey('my-key');
       final quotaService = ShazamRecognitionService(
@@ -528,6 +587,53 @@ void main() {
       await cubit.cancelListening();
       expect(cubit.state.status, RecognitionStatus.idle);
       expect(fakeCapture.cancelCount, 1);
+      await cubit.close();
+    });
+
+    test('Smart auto-stop triggers early (~3.0s) when clear sustained audio is detected',
+        () async {
+      await SettingsService.instance.setShazamApiKey('my-key');
+      final fakeCapture = _FakeAudioCaptureService();
+      final client = MockClient((_) async {
+        return http.Response(
+          jsonEncode({
+            'status': true,
+            'result': {
+              'track': {
+                'title': 'Sirena',
+                'subtitle': '3AM',
+                'youtubeurl': {
+                  'actions': [
+                    {'uri': 'https://www.youtube.com/watch?v=abc123def45'}
+                  ],
+                },
+              },
+            },
+          }),
+          200,
+        );
+      });
+
+      final cubit = MusicRecognitionCubit(
+        audioCapture: fakeCapture,
+        recognitionService: ShazamRecognitionService(
+          httpClient: client,
+          youtubeExtractor: _FakeYoutubeExtractor(),
+        ),
+        requestMicPermission: () async => PermissionStatus.granted,
+        recordingDurationSeconds: 4.5,
+      );
+
+      await cubit.startListening();
+      expect(cubit.state.status, RecognitionStatus.recording);
+
+      for (int i = 0; i < 15; i++) {
+        fakeCapture.emitAmplitude(0.45);
+      }
+
+      await Future<void>.delayed(const Duration(milliseconds: 3250));
+      expect(cubit.state.status, RecognitionStatus.success);
+      expect(cubit.state.recognizedTrack?.title, 'Sirena');
       await cubit.close();
     });
   });

@@ -105,6 +105,44 @@ class HomeTabState extends State<HomeTab> {
     }
   }
 
+  /// Called by quick actions (AppBar icon, Android Home Widget, or launcher shortcut)
+  /// to read the clipboard once the window has focus and analyze it immediately.
+  Future<void> pasteAndAnalyzeFromClipboard() async {
+    String? text;
+    for (int attempt = 0; attempt < 2; attempt++) {
+      final data = await Clipboard.getData(Clipboard.kTextPlain);
+      final candidate = data?.text?.trim();
+      if (candidate != null && candidate.isNotEmpty) {
+        text = candidate;
+        break;
+      }
+      if (attempt == 0) {
+        await Future<void>.delayed(const Duration(milliseconds: 220));
+      }
+    }
+    if (!mounted) return;
+    if (text != null && text.isNotEmpty) {
+      handleIncomingUrl(text);
+    } else {
+      final tokens = AuraThemeTokens.of(context);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'No hay ningún enlace copiado en el portapapeles.',
+            style: AuraTypography.bodyMedium.copyWith(
+              color: tokens.textPrimary,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+          duration: const Duration(seconds: 2),
+        ),
+      );
+    }
+  }
+
+  /// Public shortcut to open the Shazam-style music recognition sheet immediately.
+  Future<void> openMusicRecognition() => _openMusicRecognition();
+
   void _fetchMetadata() {
     final text = _urlController.text.trim();
     if (text.isNotEmpty) {

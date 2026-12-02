@@ -24,13 +24,14 @@ class MusicRecognitionCubit extends Cubit<MusicRecognitionState> {
   Timer? _recordingTimer;
   StreamSubscription<double>? _amplitudeSub;
   bool _isFinalizingCapture = false;
+  final List<double> _recentAmplitudes = [];
 
   MusicRecognitionCubit({
     AudioCaptureService? audioCapture,
     ShazamRecognitionService? recognitionService,
     SettingsService? settings,
     MicPermissionRequester? requestMicPermission,
-    double recordingDurationSeconds = 6.0,
+    double recordingDurationSeconds = 4.5,
   })  : _audioCapture = audioCapture ?? NativeAndroidAudioCaptureService(),
         _recognitionService =
             recognitionService ?? ShazamRecognitionService(),
@@ -120,9 +121,14 @@ class MusicRecognitionCubit extends Cubit<MusicRecognitionState> {
     }
 
     try {
+      _recentAmplitudes.clear();
       await _amplitudeSub?.cancel();
       _amplitudeSub = _audioCapture.amplitudeStream.listen((amp) {
         if (isClosed || state.status != RecognitionStatus.recording) return;
+        _recentAmplitudes.add(amp);
+        if (_recentAmplitudes.length > 20) {
+          _recentAmplitudes.removeAt(0);
+        }
         final nextWave = List<double>.from(state.waveformSamples)..add(amp);
         if (nextWave.length > _waveformBarCount) {
           nextWave.removeAt(0);
@@ -158,9 +164,21 @@ class MusicRecognitionCubit extends Cubit<MusicRecognitionState> {
             return;
           }
           final nextElapsed = state.elapsedSeconds + 0.1;
-          if (nextElapsed >= _recordingDurationSeconds) {
+          final hasClearSustainedSignal = _recordingDurationSeconds > 3.2 &&
+              nextElapsed >= 3.0 &&
+              _recentAmplitudes.length >= 12 &&
+              (_recentAmplitudes.reduce((a, b) => a + b) /
+                      _recentAmplitudes.length) >=
+                  0.14;
+
+          if (nextElapsed >= _recordingDurationSeconds ||
+              hasClearSustainedSignal) {
             timer.cancel();
-            emit(state.copyWith(elapsedSeconds: _recordingDurationSeconds));
+            emit(
+              state.copyWith(
+                elapsedSeconds: nextElapsed.clamp(0.0, _recordingDurationSeconds),
+              ),
+            );
             unawaited(stopAndAnalyze());
           } else {
             emit(state.copyWith(elapsedSeconds: nextElapsed));

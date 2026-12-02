@@ -24,6 +24,7 @@ class NativePlatformService {
 
   void Function(String sharedText)? _onNewShareCallback;
   void Function(String url)? _onNewOpenMainUrlCallback;
+  void Function(String action)? _onQuickActionCallback;
   void Function(double amplitude)? _onAudioAmplitudeCallback;
   bool _handlerRegistered = false;
 
@@ -41,6 +42,11 @@ class NativePlatformService {
         if (url != null && url.trim().isNotEmpty) {
           _onNewOpenMainUrlCallback?.call(url.trim());
         }
+      } else if (call.method == 'onQuickAction') {
+        final action = call.arguments as String?;
+        if (action != null && action.trim().isNotEmpty) {
+          _onQuickActionCallback?.call(action.trim());
+        }
       } else if (call.method == 'onAudioAmplitude') {
         final raw = call.arguments;
         if (raw is num) {
@@ -48,6 +54,12 @@ class NativePlatformService {
         }
       }
     });
+  }
+
+  /// Listen for quick actions triggered from Android Home Widget or app shortcuts.
+  void setQuickActionHandler(void Function(String action) callback) {
+    _onQuickActionCallback = callback;
+    _ensureMethodCallHandler();
   }
 
   /// Listen for real-time microphone amplitude levels (`0.0..1.0`) while recording.
@@ -182,12 +194,12 @@ class NativePlatformService {
 
   /// Reads versionName+versionCode from Android PackageInfo.
   Future<String> getAppVersion() async {
-    if (!Platform.isAndroid) return '1.6.1+16';
+    if (!Platform.isAndroid) return '1.7.0+17';
     try {
       final version = await _channel.invokeMethod<String>('getAppVersion');
-      return (version != null && version.isNotEmpty) ? version : '1.6.1+16';
+      return (version != null && version.isNotEmpty) ? version : '1.7.0+17';
     } catch (_) {
-      return '1.6.1+16';
+      return '1.7.0+17';
     }
   }
 
@@ -233,6 +245,16 @@ class NativePlatformService {
     if (!Platform.isAndroid) return null;
     try {
       return await _channel.invokeMethod<String>('getMainOpenUrl');
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Retrieves any pending quick action passed when launching from Widget or Shortcut.
+  Future<String?> getPendingQuickAction() async {
+    if (!Platform.isAndroid) return null;
+    try {
+      return await _channel.invokeMethod<String>('getPendingQuickAction');
     } catch (_) {
       return null;
     }

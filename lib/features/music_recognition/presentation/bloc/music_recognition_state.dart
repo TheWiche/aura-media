@@ -17,7 +17,7 @@ class MusicRecognitionState extends Equatable {
   const MusicRecognitionState({
     this.status = RecognitionStatus.idle,
     this.elapsedSeconds = 0.0,
-    this.maxSeconds = 6.0,
+    this.maxSeconds = 4.5,
     this.currentAmplitude = 0.0,
     this.waveformSamples = const [],
     this.analyzingLabel = 'Identificando canción...',
@@ -33,7 +33,7 @@ class MusicRecognitionState extends Equatable {
       status == RecognitionStatus.analyzing;
 
   bool get canStopEarly =>
-      status == RecognitionStatus.recording && elapsedSeconds >= 2.5;
+      status == RecognitionStatus.recording && elapsedSeconds >= 2.0;
 
   int get remainingSeconds =>
       (maxSeconds - elapsedSeconds).ceil().clamp(0, maxSeconds.ceil());
