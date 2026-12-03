@@ -1,4 +1,5 @@
 import 'package:equatable/equatable.dart';
+import '../../../../core/services/settings_service.dart';
 import '../../data/models/download_task.dart';
 import '../../data/models/media_metadata.dart';
 
@@ -11,10 +12,95 @@ abstract class DownloadEvent extends Equatable {
 
 class FetchMetadataEvent extends DownloadEvent {
   final String url;
-  const FetchMetadataEvent(this.url);
+  final bool preferPlaylist;
+
+  const FetchMetadataEvent(this.url, {this.preferPlaylist = false});
 
   @override
-  List<Object?> get props => [url];
+  List<Object?> get props => [url, preferPlaylist];
+}
+
+class SwitchAnalysisModeEvent extends DownloadEvent {
+  final bool showPlaylist;
+
+  const SwitchAnalysisModeEvent({required this.showPlaylist});
+
+  @override
+  List<Object?> get props => [showPlaylist];
+}
+
+class TogglePlaylistItemEvent extends DownloadEvent {
+  final String itemId;
+
+  const TogglePlaylistItemEvent(this.itemId);
+
+  @override
+  List<Object?> get props => [itemId];
+}
+
+class SetAllPlaylistItemsSelectedEvent extends DownloadEvent {
+  final bool selected;
+
+  const SetAllPlaylistItemsSelectedEvent(this.selected);
+
+  @override
+  List<Object?> get props => [selected];
+}
+
+class EnqueuePlaylistDownloadsEvent extends DownloadEvent {
+  final MediaType mediaType;
+  final VideoQuality quality;
+  final AudioFileFormat audioFormat;
+
+  const EnqueuePlaylistDownloadsEvent({
+    required this.mediaType,
+    this.quality = VideoQuality.p1080,
+    this.audioFormat = AudioFileFormat.mp3,
+  });
+
+  @override
+  List<Object?> get props => [mediaType, quality, audioFormat];
+}
+
+class EnqueueSinglePlaylistItemEvent extends DownloadEvent {
+  final String itemId;
+  final MediaType mediaType;
+  final VideoQuality quality;
+  final AudioFileFormat audioFormat;
+
+  const EnqueueSinglePlaylistItemEvent({
+    required this.itemId,
+    required this.mediaType,
+    this.quality = VideoQuality.p1080,
+    this.audioFormat = AudioFileFormat.mp3,
+  });
+
+  @override
+  List<Object?> get props => [itemId, mediaType, quality, audioFormat];
+}
+
+class DispatchResolvedTaskEvent extends DownloadEvent {
+  final DownloadTask task;
+
+  const DispatchResolvedTaskEvent(this.task);
+
+  @override
+  List<Object?> get props => [task];
+}
+
+class BatchPlaylistProgressEvent extends DownloadEvent {
+  final int resolvedCount;
+  final int totalCount;
+  final bool completed;
+
+  const BatchPlaylistProgressEvent({
+    required this.resolvedCount,
+    required this.totalCount,
+    required this.completed,
+  });
+
+  @override
+  List<Object?> get props => [resolvedCount, totalCount, completed];
 }
 
 class ClearMetadataEvent extends DownloadEvent {

@@ -16,6 +16,7 @@ import '../../../../shared/widgets/vyro_button.dart';
 import '../../../../shared/widgets/vyro_format_selector.dart';
 import '../../../../shared/widgets/vyro_logo.dart';
 import '../../../downloader/data/datasources/generic_extractor.dart';
+import '../../../downloader/data/datasources/spotify_extractor.dart';
 import '../../../downloader/data/datasources/youtube_extractor.dart';
 import '../../../downloader/data/models/download_task.dart';
 import '../../../downloader/data/models/media_metadata.dart';
@@ -50,6 +51,7 @@ class ShareModalApp extends StatelessWidget {
 class ShareModalScreen extends StatefulWidget {
   final String? initialSharedText;
   final YoutubeExtractor? youtubeExtractor;
+  final SpotifyExtractor? spotifyExtractor;
   final GenericExtractor? genericExtractor;
   final Future<void> Function(DownloadTask task)? onEnqueueTask;
   final VoidCallback? onClose;
@@ -59,6 +61,7 @@ class ShareModalScreen extends StatefulWidget {
     super.key,
     this.initialSharedText,
     this.youtubeExtractor,
+    this.spotifyExtractor,
     this.genericExtractor,
     this.onEnqueueTask,
     this.onClose,
@@ -72,6 +75,7 @@ class ShareModalScreen extends StatefulWidget {
 class _ShareModalScreenState extends State<ShareModalScreen>
     with SingleTickerProviderStateMixin {
   late final YoutubeExtractor _youtubeExtractor;
+  late final SpotifyExtractor _spotifyExtractor;
   late final GenericExtractor _genericExtractor;
   final Uuid _uuid = const Uuid();
 
@@ -104,6 +108,7 @@ class _ShareModalScreenState extends State<ShareModalScreen>
   void initState() {
     super.initState();
     _youtubeExtractor = widget.youtubeExtractor ?? YoutubeExtractor();
+    _spotifyExtractor = widget.spotifyExtractor ?? SpotifyExtractor();
     _genericExtractor = widget.genericExtractor ?? GenericExtractor();
 
     _selectedMediaType = SettingsService.instance.getDefaultMediaType();
@@ -193,8 +198,25 @@ class _ShareModalScreenState extends State<ShareModalScreen>
       return;
     }
 
+    // Pure YouTube playlists or Spotify playlists/albums open directly in full VYRO selector
+    final isPureYtPlaylist = YoutubeExtractor.isPlaylistUrl(url) &&
+        !YoutubeExtractor.hasBothVideoAndPlaylist(url);
+    final spotifyParsed = SpotifyExtractor.isSpotifyUrl(url)
+        ? await _spotifyExtractor.resolveLink(url)
+        : null;
+    if (!mounted) return;
+
+    if (isPureYtPlaylist ||
+        (spotifyParsed != null &&
+            spotifyParsed.kind != SpotifyEntityKind.track)) {
+      await _openInFullApp(spotifyParsed?.canonicalUrl ?? url);
+      return;
+    }
+
+    final targetUrl = spotifyParsed?.canonicalUrl ?? url;
+
     setState(() {
-      _resolvedUrl = url;
+      _resolvedUrl = targetUrl;
       _error = null;
       _queuedSuccess = false;
       _selectedVideoOption = null;
@@ -202,11 +224,60 @@ class _ShareModalScreenState extends State<ShareModalScreen>
     });
 
     if (behavior == ShareBehavior.autoDownload) {
-      await _runInstantAutoDownload(url);
+      await _runInstantAutoDownload(targetUrl);
       return;
     }
 
-    await _fetchMetadata(url);
+    await _fetchMetadata(targetUrl);
+  }
+
+  Future<MediaMetadata> _resolveSpotifyTrackMetadata(
+    String spotifyUrl, {
+    void Function(MediaMetadata partial)? onProgress,
+  }) async {
+    final track = await _spotifyExtractor.fetchTrackInfo(spotifyUrl);
+    final displayTitle = track.artist.isNotEmpty
+        ? '${track.artist} - ${track.title}'
+        : track.title;
+    onProgress?.call(
+      MediaMetadata(
+        url: spotifyUrl,
+        title: displayTitle,
+        author: track.artist.isNotEmpty ? track.artist : 'Spotify',
+        duration: track.duration,
+        thumbnailUrl: track.thumbnailUrl,
+        platform: 'Spotify → YouTube',
+        analysisStage: AnalysisStage.basicInfo,
+      ),
+    );
+
+    final match = await _youtubeExtractor.searchTrackOnYoutube(
+      track.artist,
+      track.title,
+    );
+    if (match == null) {
+      throw Exception('No se encontró "$displayTitle" en YouTube.');
+    }
+
+    final meta = await _youtubeExtractor.fetchMetadataProgressive(
+      match.url,
+      onProgress: (partial) {
+        onProgress?.call(
+          partial.copyWith(
+            title: displayTitle,
+            author: track.artist.isNotEmpty ? track.artist : partial.author,
+            thumbnailUrl: track.thumbnailUrl ?? partial.thumbnailUrl,
+            platform: 'Spotify → YouTube',
+          ),
+        );
+      },
+    );
+    return meta.copyWith(
+      title: displayTitle,
+      author: track.artist.isNotEmpty ? track.artist : meta.author,
+      thumbnailUrl: track.thumbnailUrl ?? meta.thumbnailUrl,
+      platform: 'Spotify → YouTube',
+    );
   }
 
   Future<void> _runInstantAutoDownload(String url) async {
@@ -217,21 +288,24 @@ class _ShareModalScreenState extends State<ShareModalScreen>
 
     MediaMetadata? meta;
     try {
-      meta = await _loadMetadataDirect(url).timeout(const Duration(seconds: 4));
+      meta = await _loadMetadataDirect(url).timeout(const Duration(seconds: 5));
     } catch (_) {}
 
     if (!mounted) return;
 
     await _enqueueAndHandleClose(
-      url: url,
+      url: meta?.url.isNotEmpty == true ? meta!.url : url,
       metadata: meta,
       forceAutoClose: true,
     );
   }
 
   Future<MediaMetadata?> _loadMetadataDirect(String url) async {
+    if (SpotifyExtractor.isSpotifyUrl(url)) {
+      return _resolveSpotifyTrackMetadata(url);
+    }
     if (YoutubeExtractor.isYoutubeUrl(url)) {
-      return _youtubeExtractor.fetchMetadata(url);
+      return _youtubeExtractor.fetchMetadata(YoutubeExtractor.cleanUrl(url));
     }
     return _genericExtractor.fetchMetadata(url);
   }
@@ -249,9 +323,23 @@ class _ShareModalScreenState extends State<ShareModalScreen>
 
     try {
       MediaMetadata meta;
-      if (YoutubeExtractor.isYoutubeUrl(url)) {
-        meta = await _youtubeExtractor.fetchMetadataProgressive(
+      if (SpotifyExtractor.isSpotifyUrl(url)) {
+        meta = await _resolveSpotifyTrackMetadata(
           url,
+          onProgress: (partial) {
+            if (!mounted || generation != _analysisGeneration) return;
+            setState(() {
+              _metadata = partial;
+              _isLoadingMetadata = !partial.analysisStage.hasStreams;
+            });
+            if (partial.analysisStage.hasStreams && !completer.isCompleted) {
+              completer.complete(partial);
+            }
+          },
+        );
+      } else if (YoutubeExtractor.isYoutubeUrl(url)) {
+        meta = await _youtubeExtractor.fetchMetadataProgressive(
+          YoutubeExtractor.cleanUrl(url),
           onProgress: (partial) {
             if (!mounted || generation != _analysisGeneration) return;
             setState(() {
@@ -362,10 +450,13 @@ class _ShareModalScreenState extends State<ShareModalScreen>
         ? (audioOpt?.sizeBytes ?? metadata?.audioSizeBytes ?? 0)
         : (videoOpt?.totalSizeBytes ?? metadata?.videoSizeBytes ?? 0);
 
+    final effectiveUrl =
+        (metadata != null && metadata.url.isNotEmpty) ? metadata.url : url;
+
     final task = DownloadTask(
       id: taskId,
       notificationId: notifId,
-      url: url,
+      url: effectiveUrl,
       title: title,
       author: metadata?.author,
       thumbnailUrl: metadata?.thumbnailUrl,

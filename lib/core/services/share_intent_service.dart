@@ -49,26 +49,37 @@ class ShareIntentService {
     }
   }
 
-  /// Extracts the URL or canonical YouTube URL from arbitrary shared text.
+  /// Extracts the URL or canonical YouTube / Spotify URL from arbitrary shared text,
+  /// preserving YouTube `list=` parameters so playlists & mixed links work cleanly.
   static String? extractUrlFromText(String text) {
-    // If YouTube ID is found anywhere in text, return clean canonical URL
-    final ytId = YoutubeExtractor.extractVideoId(text);
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) return null;
+
+    final urlRegex = RegExp(r'https?:\/\/[^\s]+', caseSensitive: false);
+    final rawUrl = urlRegex.firstMatch(trimmed)?.group(0) ??
+        ((trimmed.startsWith('http://') || trimmed.startsWith('https://'))
+            ? trimmed
+            : null);
+
+    final ytId = YoutubeExtractor.extractVideoId(trimmed);
+    final listId = YoutubeExtractor.extractPlaylistId(trimmed);
+
+    if (listId != null && listId.isNotEmpty) {
+      if (ytId != null && ytId.length == 11) {
+        final isYtMusic = trimmed.toLowerCase().contains('music.youtube.com');
+        final host = isYtMusic ? 'music.youtube.com' : 'www.youtube.com';
+        return 'https://$host/watch?v=$ytId&list=$listId';
+      }
+      final isYtMusic = trimmed.toLowerCase().contains('music.youtube.com');
+      final host = isYtMusic ? 'music.youtube.com' : 'www.youtube.com';
+      return 'https://$host/playlist?list=$listId';
+    }
+
     if (ytId != null && ytId.length == 11) {
       return 'https://www.youtube.com/watch?v=$ytId';
     }
 
-    // Otherwise, check for any http/https URL
-    final urlRegex = RegExp(r'https?:\/\/[^\s]+', caseSensitive: false);
-    final match = urlRegex.firstMatch(text);
-    if (match != null) {
-      return match.group(0);
-    }
-
-    if (text.startsWith('http://') || text.startsWith('https://')) {
-      return text;
-    }
-
-    return null;
+    return rawUrl;
   }
 
   void dispose() {

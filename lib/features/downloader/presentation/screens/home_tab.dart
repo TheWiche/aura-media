@@ -15,13 +15,16 @@ import '../../../../shared/widgets/vyro_toast.dart';
 import '../../../music_recognition/data/models/recognized_track.dart';
 import '../../../music_recognition/presentation/bloc/music_recognition_cubit.dart';
 import '../../../music_recognition/presentation/widgets/music_recognition_sheet.dart';
+import '../../data/datasources/spotify_extractor.dart';
 import '../../data/datasources/youtube_extractor.dart';
 import '../../data/models/download_task.dart';
 import '../../data/models/media_metadata.dart';
+import '../../data/models/playlist_preview.dart';
 import '../bloc/download_bloc.dart';
 import '../bloc/download_event.dart';
 import '../bloc/download_state.dart';
 import '../widgets/media_preview_card.dart';
+import '../widgets/playlist_preview_card.dart';
 
 class HomeTab extends StatefulWidget {
   final VoidCallback onNavigateToQueue;
@@ -209,7 +212,10 @@ class HomeTabState extends State<HomeTab> {
     if (fromShare != null && fromShare.isNotEmpty) return fromShare;
     final trimmed = input.trim();
     if (trimmed.isEmpty) return null;
-    if (YoutubeExtractor.isYoutubeUrl(trimmed)) return trimmed;
+    if (YoutubeExtractor.isYoutubeUrl(trimmed) ||
+        SpotifyExtractor.isSpotifyUrl(trimmed)) {
+      return trimmed;
+    }
     final uri = Uri.tryParse(trimmed);
     if (uri != null &&
         uri.hasScheme &&
@@ -344,6 +350,92 @@ class HomeTabState extends State<HomeTab> {
     });
   }
 
+  Future<void> _enqueueSelectedPlaylist(PlaylistPreview playlist) async {
+    final selectedCount = playlist.selectedCount;
+    if (selectedCount <= 0) {
+      VyroToast.show(
+        context,
+        'Selecciona al menos una canción de la playlist.',
+        isError: true,
+      );
+      return;
+    }
+
+    final storageOk = await PermissionService.instance.requestStoragePermission();
+    if (!storageOk && mounted) {
+      VyroToast.show(
+        context,
+        'Concede permiso de almacenamiento para guardar archivos en tu dispositivo.',
+        isError: true,
+      );
+      return;
+    }
+    if (!mounted) return;
+
+    context.read<DownloadBloc>().add(
+          EnqueuePlaylistDownloadsEvent(
+            mediaType: _selectedMediaType,
+            quality: _selectedQuality,
+            audioFormat: _selectedAudioFormat,
+          ),
+        );
+
+    final label = _selectedMediaType == MediaType.audio
+        ? _selectedAudioFormat.shortLabel
+        : _selectedQuality.shortLabel;
+
+    VyroToast.show(
+      context,
+      playlist.isSpotifySource
+          ? 'Convirtiendo y añadiendo $selectedCount canciones ($label)...'
+          : '$selectedCount canciones añadidas a descargas ($label)',
+      actionLabel: 'Ver',
+      onAction: widget.onNavigateToQueue,
+    );
+
+    setState(() {
+      _urlController.clear();
+      _localError = null;
+      _selectedVideoOption = null;
+      _selectedAudioOption = null;
+      _lastRecognizedTrack = null;
+    });
+  }
+
+  Future<void> _enqueueSingleFromPlaylist(
+    PlaylistPreview playlist,
+    String itemId,
+  ) async {
+    final storageOk = await PermissionService.instance.requestStoragePermission();
+    if (!storageOk && mounted) {
+      VyroToast.show(
+        context,
+        'Concede permiso de almacenamiento para guardar archivos en tu dispositivo.',
+        isError: true,
+      );
+      return;
+    }
+    if (!mounted) return;
+
+    context.read<DownloadBloc>().add(
+          EnqueueSinglePlaylistItemEvent(
+            itemId: itemId,
+            mediaType: _selectedMediaType,
+            quality: _selectedQuality,
+            audioFormat: _selectedAudioFormat,
+          ),
+        );
+
+    VyroToast.show(
+      context,
+      playlist.isSpotifySource
+          ? 'Buscando en YouTube y añadiendo a descargas...'
+          : 'Canción añadida a descargas',
+      actionLabel: 'Ver',
+      onAction: widget.onNavigateToQueue,
+    );
+  }
+
   void _cycleQuickFormat() {
     setState(() {
       _selectedMediaType = _selectedMediaType == MediaType.audio
@@ -362,6 +454,8 @@ class HomeTabState extends State<HomeTab> {
     return BlocBuilder<DownloadBloc, DownloadState>(
       builder: (context, state) {
         final meta = state.previewMetadata;
+        final playlist = state.playlistPreview;
+        final hasPreview = meta != null || playlist != null;
         final isAnalyzing = state.isLoadingMetadata;
         final errorText = _localError ?? state.metadataError;
         final activeAudioOpt = _resolveAudioOption(meta);
@@ -504,20 +598,26 @@ class HomeTabState extends State<HomeTab> {
                           child: SizedBox(
                             height: 48,
                             child: VyroButton(
-                              label: isAnalyzing
+                              label: isAnalyzing && playlist == null
                                   ? 'Analizando...'
                                   : (meta != null
                                       ? 'Descargar'
-                                      : 'Analizar enlace'),
-                              icon: meta != null
+                                      : (playlist != null
+                                          ? 'Descargar (${playlist.selectedCount})'
+                                          : 'Analizar enlace')),
+                              icon: hasPreview
                                   ? Icons.download_rounded
                                   : Icons.search_rounded,
-                              isLoading: isAnalyzing,
-                              onPressed: isAnalyzing
+                              isLoading: isAnalyzing && playlist == null,
+                              onPressed: (isAnalyzing && playlist == null)
                                   ? null
                                   : (meta != null
                                       ? () => _addToQueue(meta)
-                                      : _analyzeUrl),
+                                      : (playlist != null
+                                          ? () => _enqueueSelectedPlaylist(
+                                                playlist,
+                                              )
+                                          : _analyzeUrl)),
                             ),
                           ),
                         ),
@@ -591,7 +691,7 @@ class HomeTabState extends State<HomeTab> {
               ],
 
               // ── Card 2: ¿Qué canción está sonando? ─────────────────────────
-              if (meta == null) ...[
+              if (!hasPreview) ...[
                 const SizedBox(height: 14),
                 VyroCard(
                   padding: const EdgeInsets.all(18),
@@ -653,9 +753,21 @@ class HomeTabState extends State<HomeTab> {
                 ),
               ],
 
+              // ── Mixed Video + Playlist Mode Toggle (watch?v=...&list=...) ──
+              if (state.hasMixedVideoAndPlaylist && hasPreview) ...[
+                const SizedBox(height: 14),
+                _MixedVideoPlaylistToggle(
+                  viewingPlaylist: state.viewingPlaylist,
+                  tokens: tokens,
+                  onSelectPlaylist: (showPlaylist) => context
+                      .read<DownloadBloc>()
+                      .add(SwitchAnalysisModeEvent(showPlaylist: showPlaylist)),
+                ),
+              ],
+
               // ── Progressive Media Preview & Format Selector ────────────────
-              if (meta != null) ...[
-                const SizedBox(height: 16),
+              if (meta != null && !state.viewingPlaylist) ...[
+                const SizedBox(height: 14),
                 MediaPreviewCard(
                   metadata: meta,
                   onClear: () {
@@ -710,6 +822,91 @@ class HomeTabState extends State<HomeTab> {
                 ),
               ],
 
+              // ── YouTube / Spotify Playlist Interactive Selector ─────────────
+              if (playlist != null) ...[
+                const SizedBox(height: 14),
+                PlaylistPreviewCard(
+                  playlist: playlist,
+                  onClear: () {
+                    context
+                        .read<DownloadBloc>()
+                        .add(const ClearMetadataEvent());
+                    setState(() {
+                      _selectedVideoOption = null;
+                      _selectedAudioOption = null;
+                    });
+                  },
+                  onToggleItem: (id) => context
+                      .read<DownloadBloc>()
+                      .add(TogglePlaylistItemEvent(id)),
+                  onToggleAll: (selected) => context
+                      .read<DownloadBloc>()
+                      .add(SetAllPlaylistItemsSelectedEvent(selected)),
+                  onDownloadSingle: (id) =>
+                      _enqueueSingleFromPlaylist(playlist, id),
+                ),
+                const SizedBox(height: 14),
+                VyroFormatSelector(
+                  selectedMediaType: _selectedMediaType,
+                  selectedQuality: effectiveQuality,
+                  availableQualities: qualities,
+                  audioExtensionLabel: _selectedAudioFormat.shortLabel,
+                  selectedAudioFormat: _selectedAudioFormat,
+                  onAudioFormatChanged: (fmt) =>
+                      setState(() => _selectedAudioFormat = fmt),
+                  isResolvingFormats: false,
+                  onMediaTypeChanged: (type) =>
+                      setState(() => _selectedMediaType = type),
+                  onQualityChanged: (q) => setState(() => _selectedQuality = q),
+                ),
+                const SizedBox(height: 14),
+                VyroButton(
+                  label: playlist.selectedCount == 0
+                      ? 'Selecciona al menos una canción'
+                      : (playlist.allSelected
+                          ? 'Descargar todas (${playlist.selectedCount})'
+                          : 'Descargar seleccionadas (${playlist.selectedCount})'),
+                  icon: Icons.playlist_add_check_rounded,
+                  onPressed: playlist.selectedCount == 0
+                      ? null
+                      : () => _enqueueSelectedPlaylist(playlist),
+                ),
+              ],
+
+              if (state.isBatchEnqueuing)
+                Padding(
+                  padding: const EdgeInsets.only(top: 14),
+                  child: VyroCard(
+                    borderColor: tokens.primary.withValues(alpha: 0.4),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 12,
+                    ),
+                    child: Row(
+                      children: [
+                        SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: tokens.primary,
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Text(
+                            'Spotify → YouTube: ${state.batchResolvedCount} / ${state.batchTotalCount} pistas encoladas',
+                            style: VyroTypography.bodySmall.copyWith(
+                              color: tokens.textPrimary,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+
               // ── Active Downloads Quick Pill ────────────────────────────────
               if (state.activeTasks.isNotEmpty)
                 Padding(
@@ -749,6 +946,90 @@ class HomeTabState extends State<HomeTab> {
           ),
         );
       },
+    );
+  }
+}
+
+class _MixedVideoPlaylistToggle extends StatelessWidget {
+  final bool viewingPlaylist;
+  final VyroThemeTokens tokens;
+  final ValueChanged<bool> onSelectPlaylist;
+
+  const _MixedVideoPlaylistToggle({
+    required this.viewingPlaylist,
+    required this.tokens,
+    required this.onSelectPlaylist,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(4),
+      decoration: BoxDecoration(
+        color: tokens.surface,
+        borderRadius: VyroDimensions.radiusFull,
+        border: Border.all(color: tokens.border),
+      ),
+      child: Row(
+        children: [
+          _buildTab(
+            label: 'Solo este video',
+            icon: Icons.play_circle_outline_rounded,
+            active: !viewingPlaylist,
+            onTap: () => onSelectPlaylist(false),
+          ),
+          const SizedBox(width: 4),
+          _buildTab(
+            label: 'Toda la playlist',
+            icon: Icons.playlist_play_rounded,
+            active: viewingPlaylist,
+            onTap: () => onSelectPlaylist(true),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildTab({
+    required String label,
+    required IconData icon,
+    required bool active,
+    required VoidCallback onTap,
+  }) {
+    return Expanded(
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: VyroDimensions.radiusFull,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          decoration: BoxDecoration(
+            color: active ? tokens.primary : Colors.transparent,
+            borderRadius: VyroDimensions.radiusFull,
+          ),
+          alignment: Alignment.center,
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  icon,
+                  size: 16,
+                  color: active ? tokens.onPrimary : tokens.textSecondary,
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  label,
+                  style: VyroTypography.label.copyWith(
+                    fontSize: 12,
+                    color: active ? tokens.onPrimary : tokens.textSecondary,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

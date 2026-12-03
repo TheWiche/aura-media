@@ -8,6 +8,7 @@ import '../../../../core/services/native_platform_service.dart';
 import '../../../../core/services/settings_service.dart';
 import '../models/download_task.dart';
 import '../models/media_metadata.dart';
+import '../models/playlist_preview.dart';
 
 /// Mobile browser User-Agent used solely for oEmbed / public web endpoints.
 const String kMobileUserAgent =
@@ -461,18 +462,49 @@ class YoutubeExtractor {
     return match?.group(1);
   }
 
+  /// Extracts a YouTube playlist ID from `list=...` query parameter if present.
+  static String? extractPlaylistId(String rawUrl) {
+    final trimmed = rawUrl.trim();
+    if (trimmed.isEmpty) return null;
+    final uriMatch = RegExp(r'https?:\/\/[^\s]+', caseSensitive: false)
+        .firstMatch(trimmed)
+        ?.group(0);
+    final candidate = uriMatch ?? trimmed;
+    final uri = Uri.tryParse(candidate);
+    final listParam = uri?.queryParameters['list']?.trim();
+    if (listParam != null && listParam.isNotEmpty) {
+      return listParam;
+    }
+    final regex = RegExp(r'[?&]list=([a-zA-Z0-9_-]+)', caseSensitive: false);
+    return regex.firstMatch(trimmed)?.group(1);
+  }
+
+  static bool isPlaylistUrl(String rawUrl) => extractPlaylistId(rawUrl) != null;
+
+  static bool hasBothVideoAndPlaylist(String rawUrl) {
+    final vid = extractVideoId(rawUrl);
+    final list = extractPlaylistId(rawUrl);
+    return vid != null && vid.length == 11 && list != null && list.isNotEmpty;
+  }
+
   /// Cleans and returns a canonical YouTube watch URL without tracking garbage.
   static String cleanUrl(String rawUrl) {
     final videoId = extractVideoId(rawUrl);
     if (videoId != null && videoId.length == 11) {
       return 'https://www.youtube.com/watch?v=$videoId';
     }
+    final listId = extractPlaylistId(rawUrl);
+    if (listId != null && listId.isNotEmpty) {
+      return 'https://www.youtube.com/playlist?list=$listId';
+    }
     return rawUrl.trim();
   }
 
-  /// Check if the URL is a recognized YouTube URL
+  /// Check if the URL is a recognized YouTube URL (video or playlist)
   static bool isYoutubeUrl(String url) {
-    if (extractVideoId(url) != null) return true;
+    if (extractVideoId(url) != null || extractPlaylistId(url) != null) {
+      return true;
+    }
     final uri = Uri.tryParse(url.trim());
     if (uri == null) return false;
     final host = uri.host.toLowerCase();
@@ -1592,6 +1624,125 @@ class YoutubeExtractor {
     }
 
     return best;
+  }
+
+  /// Streams a YouTube / YouTube Music playlist progressively so tracks appear
+  /// live in the UI immediately instead of blocking until the entire list finishes.
+  Stream<PlaylistPreview> streamPlaylist(String rawUrl) async* {
+    final listId = extractPlaylistId(rawUrl);
+    if (listId == null || listId.isEmpty) {
+      throw Exception('El enlace no contiene una playlist de YouTube válida.');
+    }
+
+    final isYtMusic = rawUrl.toLowerCase().contains('music.youtube.com');
+    final platformLabel =
+        isYtMusic ? 'YouTube Music Playlist' : 'YouTube Playlist';
+    final canonicalPlaylistUrl = isYtMusic
+        ? 'https://music.youtube.com/playlist?list=$listId'
+        : 'https://www.youtube.com/playlist?list=$listId';
+
+    var currentTitle = 'Cargando playlist...';
+    var currentAuthor = isYtMusic ? 'YouTube Music' : 'YouTube';
+    String? currentThumb;
+    int? expectedCount;
+    final items = <PlaylistTrackItem>[];
+    final seenVideoIds = <String>{};
+
+    yield PlaylistPreview(
+      sourceUrl: canonicalPlaylistUrl,
+      title: currentTitle,
+      author: currentAuthor,
+      thumbnailUrl: currentThumb,
+      platformLabel: platformLabel,
+      isSpotifySource: false,
+      isLoadingItems: true,
+    );
+
+    final playlistIdObj = PlaylistId(listId);
+    // Start playlist header fetch in parallel with video streaming
+    final headerFuture = _yt.playlists
+        .get(playlistIdObj)
+        .timeout(const Duration(seconds: 8))
+        .then<Playlist?>((p) => p)
+        .catchError((_) => null);
+
+    headerFuture.then((p) {
+      if (p == null) return;
+      if (p.title.trim().isNotEmpty) currentTitle = p.title.trim();
+      if (p.author.trim().isNotEmpty) currentAuthor = p.author.trim();
+      currentThumb ??= p.thumbnails.highResUrl.isNotEmpty
+          ? p.thumbnails.highResUrl
+          : p.thumbnails.mediumResUrl;
+      expectedCount = p.videoCount;
+    });
+
+    await for (final video in _yt.playlists.getVideos(playlistIdObj)) {
+      final vid = video.id.value;
+      if (seenVideoIds.contains(vid)) continue;
+      seenVideoIds.add(vid);
+
+      final thumb = video.thumbnails.mediumResUrl.isNotEmpty
+          ? video.thumbnails.mediumResUrl
+          : 'https://i.ytimg.com/vi/$vid/hqdefault.jpg';
+      currentThumb ??= thumb;
+
+      items.add(
+        PlaylistTrackItem(
+          id: vid,
+          title: video.title,
+          artist: video.author,
+          duration: video.duration,
+          thumbnailUrl: thumb,
+          youtubeUrl: 'https://www.youtube.com/watch?v=$vid',
+          selected: true,
+          resolutionStatus: PlaylistItemResolutionStatus.resolved,
+        ),
+      );
+
+      // Yield first items immediately, then batch every 4 tracks for 60fps UI updates
+      if (items.length <= 2 || items.length % 4 == 0) {
+        yield PlaylistPreview(
+          sourceUrl: canonicalPlaylistUrl,
+          title: currentTitle,
+          author: currentAuthor,
+          thumbnailUrl: currentThumb,
+          platformLabel: platformLabel,
+          isSpotifySource: false,
+          isLoadingItems: true,
+          expectedTotalCount: expectedCount,
+          items: List<PlaylistTrackItem>.unmodifiable(items),
+        );
+      }
+
+      if (items.length >= 250) break;
+    }
+
+    // Ensure header metadata settled before emitting final snapshot
+    final header = await headerFuture;
+    if (header != null) {
+      if (header.title.trim().isNotEmpty) currentTitle = header.title.trim();
+      if (header.author.trim().isNotEmpty) currentAuthor = header.author.trim();
+      if (header.thumbnails.highResUrl.isNotEmpty) {
+        currentThumb = header.thumbnails.highResUrl;
+      }
+      expectedCount = header.videoCount ?? expectedCount;
+    }
+
+    if (items.isEmpty) {
+      throw Exception('No se encontraron videos públicos en esta playlist.');
+    }
+
+    yield PlaylistPreview(
+      sourceUrl: canonicalPlaylistUrl,
+      title: currentTitle,
+      author: currentAuthor,
+      thumbnailUrl: currentThumb,
+      platformLabel: platformLabel,
+      isSpotifySource: false,
+      isLoadingItems: false,
+      expectedTotalCount: expectedCount ?? items.length,
+      items: List<PlaylistTrackItem>.unmodifiable(items),
+    );
   }
 
   void close() {
