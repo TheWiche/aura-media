@@ -1374,37 +1374,91 @@ class YoutubeExtractor {
     return Exception('No se pudo obtener la información del enlace: $e');
   }
 
+  static String normalizeSearchText(String input) {
+    return input
+        .replaceAll('\u00A0', ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+  }
+
+  static String extractCoreTrackTitle(String rawTitle) {
+    var core = normalizeSearchText(rawTitle);
+    core = core.replaceAll(
+      RegExp(
+        r'\s*[\(\[]\s*(?:feat\.?|ft\.?|with|prod\.?|from\b|remaster(?:ed)?|explicit|radio edit|album version|bonus track)[^\)\]]*[\)\]]',
+        caseSensitive: false,
+      ),
+      '',
+    );
+    core = core.replaceAll(
+      RegExp(
+        r'\s+-\s+(?:remaster(?:ed)?|single version|album version|radio edit|explicit).*$',
+        caseSensitive: false,
+      ),
+      '',
+    );
+    final trimmed = normalizeSearchText(core);
+    return trimmed.isNotEmpty ? trimmed : normalizeSearchText(rawTitle);
+  }
+
+  static String extractPrimaryArtist(String rawArtist) {
+    final clean = normalizeSearchText(rawArtist);
+    if (clean.isEmpty) return '';
+    return clean
+        .split(RegExp(r'[,;&/]|feat\.?|ft\.?', caseSensitive: false))
+        .first
+        .trim();
+  }
+
   /// Searches YouTube for the best official audio/video match for [artist] and [title].
   Future<YoutubeSearchMatch?> searchTrackOnYoutube(
     String artist,
     String title,
   ) async {
-    final cleanArtist = artist.trim();
-    final cleanTitle = title.trim();
+    final cleanArtist = normalizeSearchText(artist);
+    final cleanTitle = normalizeSearchText(title);
     if (cleanTitle.isEmpty && cleanArtist.isEmpty) return null;
 
-    final primaryQuery = cleanArtist.isNotEmpty
-        ? '$cleanArtist - $cleanTitle Official Audio'
-        : '$cleanTitle Official Audio';
-    final fallbackQuery =
-        cleanArtist.isNotEmpty ? '$cleanArtist $cleanTitle' : cleanTitle;
+    final primaryArtist = extractPrimaryArtist(cleanArtist);
+    final coreTitle = extractCoreTrackTitle(cleanTitle);
+
+    final queries = <String>[
+      if (primaryArtist.isNotEmpty)
+        '$primaryArtist - $coreTitle Official Audio'
+      else
+        '$coreTitle Official Audio',
+      if (primaryArtist.isNotEmpty) '$primaryArtist $coreTitle' else coreTitle,
+      if (cleanArtist.isNotEmpty &&
+          (cleanArtist != primaryArtist || cleanTitle != coreTitle))
+        '$cleanArtist $cleanTitle',
+    ];
+    final dedupedQueries = <String>[];
+    for (final q in queries) {
+      final norm = normalizeSearchText(q);
+      if (norm.isNotEmpty && !dedupedQueries.contains(norm)) {
+        dedupedQueries.add(norm);
+      }
+    }
 
     // 1. Fast Innertube JSON search (avoids mobile HTML scraping returning 0 results)
-    for (final query in [primaryQuery, fallbackQuery]) {
+    for (final query in dedupedQueries) {
       final candidates = await _searchInnertubeCandidates(query);
       if (candidates.isNotEmpty) {
         return _pickBestSearchMatch(
           candidates,
           cleanArtist: cleanArtist,
           cleanTitle: cleanTitle,
+          coreTitle: coreTitle,
         );
       }
     }
 
     // 2. Fallback via youtube_explode_dart SearchClient
+    final fallbackSearch =
+        dedupedQueries.length >= 2 ? dedupedQueries[1] : dedupedQueries.first;
     try {
       final results = await _yt.search
-          .search(fallbackQuery)
+          .search(fallbackSearch)
           .timeout(const Duration(seconds: 8));
       final candidates = results
           .where((v) => !v.isLive)
@@ -1423,6 +1477,7 @@ class YoutubeExtractor {
           candidates,
           cleanArtist: cleanArtist,
           cleanTitle: cleanTitle,
+          coreTitle: coreTitle,
         );
       }
     } catch (_) {}
@@ -1566,11 +1621,15 @@ class YoutubeExtractor {
     List<YoutubeSearchMatch> candidates, {
     required String cleanArtist,
     required String cleanTitle,
+    String? coreTitle,
   }) {
     final titleLower = cleanTitle.toLowerCase();
-    final artistLower = cleanArtist.toLowerCase();
-    final primaryArtist =
-        artistLower.split(RegExp(r'[,&]|feat\.?|ft\.?')).first.trim();
+    final coreLower = (coreTitle ?? cleanTitle).toLowerCase();
+    final primaryArtist = extractPrimaryArtist(cleanArtist).toLowerCase();
+    final coreWords = coreLower
+        .split(RegExp(r'[^a-z0-9áéíóúüñ]+'))
+        .where((w) => w.length >= 2)
+        .toSet();
     final wantsRemix = titleLower.contains('remix');
     final wantsLive = titleLower.contains('live') || titleLower.contains('vivo');
 
@@ -1589,7 +1648,15 @@ class YoutubeExtractor {
         score += 10;
       }
 
-      if (cleanTitle.isNotEmpty && vTitle.contains(titleLower)) score += 35;
+      if (cleanTitle.isNotEmpty && vTitle.contains(titleLower)) {
+        score += 35;
+      } else if (coreLower.isNotEmpty && vTitle.contains(coreLower)) {
+        score += 30;
+      } else if (coreWords.isNotEmpty) {
+        final matchedWords = coreWords.where((w) => vTitle.contains(w)).length;
+        score += ((matchedWords / coreWords.length) * 24).round();
+      }
+
       if (primaryArtist.isNotEmpty &&
           (vTitle.contains(primaryArtist) || vAuthor.contains(primaryArtist))) {
         score += 25;

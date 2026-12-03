@@ -8,8 +8,9 @@ import '../../../../shared/widgets/vyro_card.dart';
 import '../../data/models/playlist_preview.dart';
 
 /// Displays a live-streaming YouTube or Spotify playlist with per-track selection,
-/// "Select all" toggle, single-track quick download, and Obsidian/Mint Pulse styling.
-class PlaylistPreviewCard extends StatelessWidget {
+/// inline filtering for large 100-song lists, "Select all" toggle, and single-track
+/// quick download in VYRO's Obsidian + Mint Pulse identity.
+class PlaylistPreviewCard extends StatefulWidget {
   final PlaylistPreview playlist;
   final VoidCallback onClear;
   final ValueChanged<String> onToggleItem;
@@ -26,11 +27,46 @@ class PlaylistPreviewCard extends StatelessWidget {
   });
 
   @override
+  State<PlaylistPreviewCard> createState() => _PlaylistPreviewCardState();
+}
+
+class _PlaylistPreviewCardState extends State<PlaylistPreviewCard> {
+  final TextEditingController _filterController = TextEditingController();
+  String _query = '';
+
+  @override
+  void didUpdateWidget(covariant PlaylistPreviewCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.playlist.sourceUrl != widget.playlist.sourceUrl) {
+      _filterController.clear();
+      _query = '';
+    }
+  }
+
+  @override
+  void dispose() {
+    _filterController.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     final tokens = VyroThemeTokens.of(context);
-    final listHeight = playlist.items.isEmpty
+    final playlist = widget.playlist;
+    final cleanQuery = _query.trim().toLowerCase();
+    final visibleItems = cleanQuery.isEmpty
+        ? playlist.items
+        : playlist.items
+            .where(
+              (item) =>
+                  item.title.toLowerCase().contains(cleanQuery) ||
+                  item.artist.toLowerCase().contains(cleanQuery),
+            )
+            .toList();
+
+    final listHeight = visibleItems.isEmpty
         ? 88.0
-        : min(320.0, max(64.0, playlist.items.length * 64.0));
+        : min(320.0, max(64.0, visibleItems.length * 64.0));
 
     return VyroCard(
       padding: const EdgeInsets.all(14),
@@ -143,7 +179,7 @@ class PlaylistPreviewCard extends StatelessWidget {
                 ),
               ),
               IconButton(
-                onPressed: onClear,
+                onPressed: widget.onClear,
                 tooltip: 'Limpiar',
                 visualDensity: VisualDensity.compact,
                 icon: Icon(
@@ -159,13 +195,51 @@ class PlaylistPreviewCard extends StatelessWidget {
           Divider(height: 1, color: tokens.border),
           const SizedBox(height: 8),
 
+          if (playlist.items.length > 8) ...[
+            TextField(
+              controller: _filterController,
+              onChanged: (v) => setState(() => _query = v),
+              style: VyroTypography.bodySmall.copyWith(
+                color: tokens.textPrimary,
+                fontSize: 13,
+              ),
+              decoration: InputDecoration(
+                isDense: true,
+                hintText: 'Filtrar canciones de esta lista...',
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 9,
+                ),
+                prefixIcon: Icon(
+                  Icons.search_rounded,
+                  size: 18,
+                  color: tokens.textSecondary,
+                ),
+                suffixIcon: _query.isNotEmpty
+                    ? IconButton(
+                        onPressed: () {
+                          _filterController.clear();
+                          setState(() => _query = '');
+                        },
+                        icon: Icon(
+                          Icons.close_rounded,
+                          size: 16,
+                          color: tokens.textSecondary,
+                        ),
+                      )
+                    : null,
+              ),
+            ),
+            const SizedBox(height: 8),
+          ],
+
           // ── Selection bar ──────────────────────────────────────────────────
           Row(
             children: [
               InkWell(
                 onTap: playlist.items.isEmpty
                     ? null
-                    : () => onToggleAll(!playlist.allSelected),
+                    : () => widget.onToggleAll(!playlist.allSelected),
                 borderRadius: VyroDimensions.radiusSmall,
                 child: Padding(
                   padding:
@@ -235,22 +309,34 @@ class PlaylistPreviewCard extends StatelessWidget {
                 ),
               ),
             )
+          else if (visibleItems.isEmpty)
+            SizedBox(
+              height: listHeight,
+              child: Center(
+                child: Text(
+                  'Sin coincidencias para "$_query"',
+                  style: VyroTypography.bodySmall.copyWith(
+                    color: tokens.textSecondary,
+                  ),
+                ),
+              ),
+            )
           else
             SizedBox(
               height: listHeight,
               child: ListView.builder(
                 itemExtent: 64,
-                itemCount: playlist.items.length,
+                itemCount: visibleItems.length,
                 itemBuilder: (context, index) {
-                  final item = playlist.items[index];
+                  final item = visibleItems[index];
                   return RepaintBoundary(
                     child: _PlaylistTrackRow(
                       key: ValueKey(item.id),
                       index: index + 1,
                       item: item,
                       tokens: tokens,
-                      onToggle: () => onToggleItem(item.id),
-                      onDownloadSingle: () => onDownloadSingle(item.id),
+                      onToggle: () => widget.onToggleItem(item.id),
+                      onDownloadSingle: () => widget.onDownloadSingle(item.id),
                     ),
                   );
                 },

@@ -9,6 +9,7 @@ import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:vyro/core/services/settings_service.dart';
 import 'package:vyro/core/services/share_intent_service.dart';
+import 'package:vyro/core/services/task_persistence_service.dart';
 import 'package:vyro/core/theme/vyro_theme.dart';
 import 'package:vyro/features/downloader/data/datasources/spotify_extractor.dart';
 import 'package:vyro/features/downloader/data/datasources/youtube_extractor.dart';
@@ -380,15 +381,16 @@ void main() {
         return http.Response('Not found', 404);
       });
 
-      final queueManager = DownloadQueueManager.isolated(
-        manageForegroundService: false,
-      );
       final ytMock = _MockYoutubeExtractor()
         ..searchResults['sirena'] = const YoutubeSearchMatch(
           url: 'https://www.youtube.com/watch?v=sirena12345',
           title: '3AM - Sirena',
           author: '3AM',
         );
+      final queueManager = DownloadQueueManager.isolated(
+        youtubeExtractor: ytMock,
+        manageForegroundService: false,
+      )..setMaxConcurrency(3);
       final bloc = DownloadBloc(
         queueManager: queueManager,
         youtubeExtractor: ytMock,
@@ -446,7 +448,7 @@ void main() {
       final queueManager = DownloadQueueManager.isolated(
         youtubeExtractor: ytMock,
         manageForegroundService: false,
-      );
+      )..setMaxConcurrency(3);
       final bloc = DownloadBloc(
         queueManager: queueManager,
         youtubeExtractor: ytMock,
@@ -516,6 +518,159 @@ void main() {
 
       // Advance VyroToast auto-dismiss timer cleanly before tearDown
       await tester.pump(const Duration(seconds: 3));
+    });
+
+    test('TaskPersistenceService serializes 10 concurrent pending tasks without drops & protects active queue IDs', () async {
+      await TaskPersistenceService.instance.clearAllTasks();
+
+      final futures = List.generate(10, (i) {
+        return TaskPersistenceService.instance.addPendingEnqueueTask(
+          DownloadTask(
+            id: 'concurrent_$i',
+            notificationId: 100 + i,
+            url: 'https://www.youtube.com/watch?v=vid_${i.toString().padLeft(7, '0')}',
+            title: 'Track $i',
+            mediaType: MediaType.audio,
+            fileExtension: 'mp3',
+            createdAt: DateTime(2026, 12, 3),
+          ),
+        );
+      });
+      await Future.wait(futures);
+
+      final drained = await TaskPersistenceService.instance.takePendingEnqueueTasks();
+      expect(drained.length, 10);
+      expect(drained.map((t) => t.id).toSet().length, 10);
+
+      // Ensure addTasks does not downgrade an active/downloading task with same ID
+      final qm = DownloadQueueManager.isolated(manageForegroundService: false);
+      final activeTask = DownloadTask(
+        id: 'dup_active',
+        notificationId: 500,
+        url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+        title: 'Original Active',
+        mediaType: MediaType.audio,
+        fileExtension: 'mp3',
+        status: DownloadStatus.downloading,
+        createdAt: DateTime(2026, 12, 3),
+      );
+      qm.seedTasks([activeTask]);
+      qm.addTasks([
+        activeTask.copyWith(
+          title: 'Stale Duplicate Queued',
+          status: DownloadStatus.queued,
+        ),
+      ]);
+      expect(qm.currentTasks.length, 1);
+      expect(qm.currentTasks.first.status, DownloadStatus.downloading);
+      expect(qm.currentTasks.first.title, 'Original Active');
+    });
+
+    test('YoutubeExtractor search normalization strips nbsp, feat tags & multiple artists', () {
+      expect(
+        YoutubeExtractor.extractPrimaryArtist('KAROL G,\u00A0Judeline,\u00A0rusowsky'),
+        'KAROL G',
+      );
+      expect(
+        YoutubeExtractor.extractCoreTrackTitle(
+          'Flower In A Hurricane (feat. Tame Impala, SZA) [From GTAVI] - Remastered 2026',
+        ),
+        'Flower In A Hurricane',
+      );
+    });
+
+    test('100-track Spotify playlist -> deselect all -> select 3 -> queues all 3 atomically and resolves URLs', () async {
+      final trackList = List.generate(
+        100,
+        (i) => {
+          'uri': 'spotify:track:sp_$i',
+          'title': 'Cancion Numero $i (feat. Guest $i)',
+          'subtitle': 'Artista $i,\u00A0Colaborador $i',
+          'duration': 185000,
+        },
+      );
+      final playlistEmbedJson = jsonEncode({
+        'props': {
+          'pageProps': {
+            'state': {
+              'data': {
+                'entity': {
+                  'name': 'Top 100 Mix',
+                  'subtitle': 'Spotify',
+                  'trackList': trackList,
+                },
+              },
+            },
+          },
+        },
+      });
+
+      final mockClient = MockClient((request) async {
+        if (request.url.path.contains('/embed/playlist/')) {
+          return http.Response(
+            '<html><script id="__NEXT_DATA__">$playlistEmbedJson</script></html>',
+            200,
+          );
+        }
+        return http.Response('Not found', 404);
+      });
+
+      final ytMock = _MockYoutubeExtractor();
+      final queueManager = DownloadQueueManager.isolated(
+        youtubeExtractor: ytMock,
+        manageForegroundService: false,
+      )..setMaxConcurrency(3);
+      final bloc = DownloadBloc(
+        queueManager: queueManager,
+        youtubeExtractor: ytMock,
+        spotifyExtractor: SpotifyExtractor(client: mockClient),
+        useForegroundIsolate: false,
+      );
+
+      bloc.add(
+        const FetchMetadataEvent(
+          'https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M',
+        ),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      expect(bloc.state.playlistPreview?.items.length, 100);
+      expect(bloc.state.playlistPreview?.selectedCount, 100);
+
+      // User deselects all 100, then selects 3 specific songs
+      bloc.add(const SetAllPlaylistItemsSelectedEvent(false));
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(bloc.state.playlistPreview?.selectedCount, 0);
+
+      bloc.add(const TogglePlaylistItemEvent('spotify:track:sp_5#5'));
+      bloc.add(const TogglePlaylistItemEvent('spotify:track:sp_42#42'));
+      bloc.add(const TogglePlaylistItemEvent('spotify:track:sp_88#88'));
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(bloc.state.playlistPreview?.selectedCount, 3);
+
+      // Enqueue all 3 atomically
+      bloc.add(
+        const EnqueuePlaylistDownloadsEvent(
+          mediaType: MediaType.audio,
+          audioFormat: AudioFileFormat.mp3,
+        ),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+
+      expect(queueManager.currentTasks.length, 3);
+      expect(
+        queueManager.currentTasks.map((t) => t.title).toList(),
+        containsAll([
+          contains('Cancion Numero 5'),
+          contains('Cancion Numero 42'),
+          contains('Cancion Numero 88'),
+        ]),
+      );
+      // Verify all 3 resolved from vyro.search onto YouTube URLs inside DownloadQueueManager
+      for (final t in queueManager.currentTasks) {
+        expect(t.url, startsWith('https://www.youtube.com/watch?v='));
+      }
+
+      await bloc.close();
     });
   });
 }

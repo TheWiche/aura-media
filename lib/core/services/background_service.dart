@@ -23,6 +23,10 @@ class DownloadForegroundTaskHandler extends TaskHandler {
   DateTime _lastPersistedAt = DateTime.fromMillisecondsSinceEpoch(0);
   bool _isStopping = false;
 
+  /// Buffers any IPC commands sent while `onStart()` is still awaiting async init,
+  /// preventing cold-start enqueue drops when multiple tasks arrive back-to-back.
+  final List<Map<String, dynamic>> _earlyCommands = [];
+
   @override
   Future<void> onStart(DateTime timestamp, TaskStarter starter) async {
     WidgetsFlutterBinding.ensureInitialized();
@@ -33,7 +37,6 @@ class DownloadForegroundTaskHandler extends TaskHandler {
     final manager = DownloadQueueManager.isolated(
       manageForegroundService: false,
     );
-    _queueManager = manager;
     manager.setMaxConcurrency(
       SettingsService.instance.getMaxConcurrentDownloads(),
     );
@@ -54,15 +57,37 @@ class DownloadForegroundTaskHandler extends TaskHandler {
     for (final p in pending) {
       final idx = combined.indexWhere((t) => t.id == p.id);
       if (idx >= 0) {
-        combined[idx] = p;
+        if (!combined[idx].isActive &&
+            combined[idx].status != DownloadStatus.completed) {
+          combined[idx] = p;
+        }
       } else {
         combined.add(p);
       }
     }
 
+    _queueManager = manager;
     manager.seedTasks(combined);
+
+    // Replay any IPC messages that arrived before `_queueManager` finished init
+    if (_earlyCommands.isNotEmpty) {
+      final buffered = List<Map<String, dynamic>>.from(_earlyCommands);
+      _earlyCommands.clear();
+      for (final cmd in buffered) {
+        _handleCommand(manager, cmd);
+      }
+    }
+
+    // Drain any pending tasks written concurrently while `onStart` ran
+    final latePending =
+        await TaskPersistenceService.instance.takePendingEnqueueTasks();
+    if (latePending.isNotEmpty) {
+      manager.addTasks(latePending);
+    }
+
     _broadcastTasks(manager.currentTasks);
     await TaskPersistenceService.instance.saveTasks(manager.currentTasks);
+    FlutterForegroundTask.sendDataToMain({'type': 'ready'});
     await _updateNotificationOrStop(manager.currentTasks);
   }
 
@@ -71,10 +96,20 @@ class DownloadForegroundTaskHandler extends TaskHandler {
 
   @override
   void onReceiveData(Object data) {
-    final manager = _queueManager;
-    if (manager == null || data is! Map) return;
-
+    if (data is! Map) return;
     final map = Map<String, dynamic>.from(data);
+    final manager = _queueManager;
+    if (manager == null) {
+      _earlyCommands.add(map);
+      return;
+    }
+    _handleCommand(manager, map);
+  }
+
+  void _handleCommand(
+    DownloadQueueManager manager,
+    Map<String, dynamic> map,
+  ) {
     final action = map['action'] as String?;
 
     switch (action) {
@@ -85,6 +120,28 @@ class DownloadForegroundTaskHandler extends TaskHandler {
           final task = DownloadTask.fromJson(Map<String, dynamic>.from(rawTask));
           manager.addTask(task);
         }
+        break;
+      case 'enqueueBatch':
+        final rawList = map['tasks'];
+        if (rawList is List) {
+          final parsed = rawList
+              .whereType<Map>()
+              .map((m) => DownloadTask.fromJson(Map<String, dynamic>.from(m)))
+              .toList();
+          if (parsed.isNotEmpty) {
+            _isStopping = false;
+            manager.addTasks(parsed);
+          }
+        }
+        break;
+      case 'flushPending':
+        _isStopping = false;
+        TaskPersistenceService.instance.takePendingEnqueueTasks().then((list) {
+          if (list.isNotEmpty && _queueManager != null) {
+            _isStopping = false;
+            _queueManager!.addTasks(list);
+          }
+        });
         break;
       case 'pause':
         final id = map['taskId'] as String?;
@@ -131,6 +188,7 @@ class DownloadForegroundTaskHandler extends TaskHandler {
         break;
       case 'sync':
         _broadcastTasks(manager.currentTasks);
+        FlutterForegroundTask.sendDataToMain({'type': 'ready'});
         break;
     }
   }
@@ -172,8 +230,18 @@ class DownloadForegroundTaskHandler extends TaskHandler {
       _isStopping = true;
       await TaskPersistenceService.instance.saveTasks(tasks);
       _broadcastTasks(tasks);
-      await Future.delayed(const Duration(milliseconds: 250));
+      await Future.delayed(const Duration(milliseconds: 280));
       if (!_isStopping) return;
+
+      // Final check: pick up any tasks persisted during the stop grace window
+      final latePending =
+          await TaskPersistenceService.instance.takePendingEnqueueTasks();
+      if (latePending.isNotEmpty && _queueManager != null) {
+        _isStopping = false;
+        _queueManager!.addTasks(latePending);
+        return;
+      }
+
       final current = _queueManager?.currentTasks ?? const <DownloadTask>[];
       final hasActiveOrQueued = current.any(
         (t) =>
@@ -204,6 +272,19 @@ class BackgroundService {
   BackgroundService._();
 
   bool _initialized = false;
+  bool _handlerConfirmedReady = false;
+  Completer<void>? _readyCompleter;
+  Future<void> _enqueueChain = Future<void>.value();
+
+  /// Called by `DownloadBloc` when `'ready'` or `'tasks'` arrives from the
+  /// ForegroundService isolate.
+  void markHandlerReady() {
+    _handlerConfirmedReady = true;
+    final c = _readyCompleter;
+    if (c != null && !c.isCompleted) {
+      c.complete();
+    }
+  }
 
   /// Initialize foreground task settings
   void initialize() {
@@ -247,6 +328,7 @@ class BackgroundService {
         return true;
       }
 
+      _handlerConfirmedReady = false;
       final result = await FlutterForegroundTask.startService(
         serviceId: 256,
         notificationTitle: AppConstants.foregroundNotificationTitle,
@@ -261,43 +343,77 @@ class BackgroundService {
     }
   }
 
-  /// Enqueues a task reliably into the ForegroundService (works from both
-  /// `MainActivity` and `ShareModalActivity`, whether service is already up or cold).
-  Future<void> enqueueTask(DownloadTask task) async {
+  /// Enqueues a single task reliably into the ForegroundService.
+  Future<void> enqueueTask(DownloadTask task) => enqueueTasks([task]);
+
+  /// Atomically enqueues a batch of tasks (serialized to guarantee zero dropped
+  /// tracks during cold start or service teardown windows).
+  Future<void> enqueueTasks(List<DownloadTask> tasks) {
+    if (tasks.isEmpty) return Future<void>.value();
+    final completer = Completer<void>();
+    _enqueueChain = _enqueueChain.then((_) async {
+      try {
+        await _enqueueBatchInternal(tasks);
+        if (!completer.isCompleted) completer.complete();
+      } catch (e, st) {
+        if (!completer.isCompleted) completer.completeError(e, st);
+      }
+    });
+    return completer.future;
+  }
+
+  Future<void> _enqueueBatchInternal(List<DownloadTask> tasks) async {
     if (!Platform.isAndroid) {
-      DownloadQueueManager.instance.addTask(task);
+      DownloadQueueManager.instance.addTasks(tasks);
       return;
     }
 
     initialize();
-    if (await FlutterForegroundTask.isRunningService) {
-      FlutterForegroundTask.sendDataToTask({
-        'action': 'enqueue',
-        'task': task.toJson(),
-      });
-      // Guard against the narrow race where the service stopped right as data arrived.
-      Future.delayed(const Duration(milliseconds: 350), () async {
-        if (!await FlutterForegroundTask.isRunningService) {
-          await TaskPersistenceService.instance.addPendingEnqueueTask(task);
-          await startService(
-            statusText: 'Preparando descarga: ${task.title}',
-          );
-        }
-      });
+    final isRunning = await FlutterForegroundTask.isRunningService;
+    if (!isRunning) {
+      _handlerConfirmedReady = false;
+      _readyCompleter = Completer<void>();
+      await TaskPersistenceService.instance.addPendingEnqueueTasks(tasks);
+      await startService(
+        statusText: tasks.length == 1
+            ? 'Preparando descarga: ${tasks.first.title}'
+            : 'Preparando ${tasks.length} descargas...',
+      );
+      // Give the newly spawned isolate a short window to signal ready/drain
+      await Future.any([
+        _readyCompleter!.future,
+        Future.delayed(const Duration(milliseconds: 900)),
+      ]);
+      if (await FlutterForegroundTask.isRunningService && _handlerConfirmedReady) {
+        FlutterForegroundTask.sendDataToTask({'action': 'flushPending'});
+      }
       return;
     }
 
-    await TaskPersistenceService.instance.addPendingEnqueueTask(task);
-    final started = await startService(
-      statusText: 'Preparando descarga: ${task.title}',
-    );
-    if (!started && await FlutterForegroundTask.isRunningService) {
-      await TaskPersistenceService.instance.removePendingEnqueueTask(task.id);
+    if (_handlerConfirmedReady) {
+      // Even when warm, write pending fallback or send atomic IPC batch
       FlutterForegroundTask.sendDataToTask({
-        'action': 'enqueue',
-        'task': task.toJson(),
+        'action': 'enqueueBatch',
+        'tasks': tasks.map((t) => t.toJson()).toList(),
       });
+      // Guard against the narrow race where the service stopped right as data arrived
+      await Future.delayed(const Duration(milliseconds: 80));
+      if (!await FlutterForegroundTask.isRunningService) {
+        _handlerConfirmedReady = false;
+        await TaskPersistenceService.instance.addPendingEnqueueTasks(tasks);
+        await startService(
+          statusText: tasks.length == 1
+              ? 'Preparando descarga: ${tasks.first.title}'
+              : 'Preparando ${tasks.length} descargas...',
+        );
+      }
+      return;
     }
+
+    // Service is running but handler hasn't acknowledged ready yet (mid-boot):
+    // store atomically in pending inbox AND send flushPending signal!
+    await TaskPersistenceService.instance.addPendingEnqueueTasks(tasks);
+    FlutterForegroundTask.sendDataToTask({'action': 'flushPending'});
   }
 
   Future<void> pauseTask(String taskId) async {
@@ -329,14 +445,11 @@ class BackgroundService {
       final tasks = await TaskPersistenceService.instance.loadTasks();
       final updated = tasks
           .map((t) => t.id == taskId
-              ? t.copyWith(
-                  status: DownloadStatus.queued,
-                  clearErrorMessage: true,
-                )
+              ? t.copyWith(status: DownloadStatus.queued, clearErrorMessage: true)
               : t)
           .toList();
       await TaskPersistenceService.instance.saveTasks(updated);
-      await startService(statusText: 'Reanudando descargas...');
+      await startService(statusText: 'Reanudando descarga...');
     }
   }
 
@@ -397,13 +510,6 @@ class BackgroundService {
       });
     } else {
       final tasks = await TaskPersistenceService.instance.loadTasks();
-      final match = tasks.where((t) => t.id == taskId).toList();
-      if (deletePhysicalFile && match.isNotEmpty && match.first.savedPath != null) {
-        try {
-          final file = File(match.first.savedPath!);
-          if (await file.exists()) await file.delete();
-        } catch (_) {}
-      }
       final updated = tasks.where((t) => t.id != taskId).toList();
       await TaskPersistenceService.instance.saveTasks(updated);
     }
@@ -417,7 +523,11 @@ class BackgroundService {
     if (await FlutterForegroundTask.isRunningService) {
       FlutterForegroundTask.sendDataToTask({'action': 'clearCompleted'});
     } else {
-      await TaskPersistenceService.instance.clearHistory();
+      final tasks = await TaskPersistenceService.instance.loadTasks();
+      final updated = tasks
+          .where((t) => !t.isTerminal || t.status == DownloadStatus.failed)
+          .toList();
+      await TaskPersistenceService.instance.saveTasks(updated);
     }
   }
 
@@ -434,12 +544,14 @@ class BackgroundService {
     }
   }
 
-  Future<void> notifySettingsUpdated() async {
+  Future<void> reloadSettings() async {
     if (!Platform.isAndroid) return;
     if (await FlutterForegroundTask.isRunningService) {
       FlutterForegroundTask.sendDataToTask({'action': 'reloadSettings'});
     }
   }
+
+  Future<void> notifySettingsUpdated() => reloadSettings();
 
   Future<void> requestSync() async {
     if (!Platform.isAndroid) return;
@@ -448,26 +560,23 @@ class BackgroundService {
     }
   }
 
-  /// Update foreground service notification status text
-  Future<void> updateService(String statusText) async {
+  /// Update the active foreground notification text
+  Future<void> updateNotification(String text) async {
     if (!Platform.isAndroid) return;
-    try {
-      if (await FlutterForegroundTask.isRunningService) {
-        await FlutterForegroundTask.updateService(
-          notificationTitle: AppConstants.foregroundNotificationTitle,
-          notificationText: statusText,
-        );
-      }
-    } catch (_) {}
+    if (await FlutterForegroundTask.isRunningService) {
+      await FlutterForegroundTask.updateService(
+        notificationTitle: AppConstants.foregroundNotificationTitle,
+        notificationText: text,
+      );
+    }
   }
 
-  /// Stop foreground task when all downloads are completed
+  /// Stops the foreground service once the queue drains
   Future<void> stopService() async {
     if (!Platform.isAndroid) return;
-    try {
-      if (await FlutterForegroundTask.isRunningService) {
-        await FlutterForegroundTask.stopService();
-      }
-    } catch (_) {}
+    _handlerConfirmedReady = false;
+    if (await FlutterForegroundTask.isRunningService) {
+      await FlutterForegroundTask.stopService();
+    }
   }
 }

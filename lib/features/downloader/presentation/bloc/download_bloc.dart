@@ -100,7 +100,13 @@ class DownloadBloc extends Bloc<DownloadEvent, DownloadState> {
   void _onReceiveForegroundData(Object data) {
     if (isClosed || data is! Map) return;
     final map = Map<String, dynamic>.from(data);
-    if (map['type'] == 'tasks' && map['tasks'] is List) {
+    final msgType = map['type'];
+    if (msgType == 'ready') {
+      _backgroundService.markHandlerReady();
+      return;
+    }
+    if (msgType == 'tasks' && map['tasks'] is List) {
+      _backgroundService.markHandlerReady();
       final rawList = map['tasks'] as List<dynamic>;
       final parsed = rawList
           .whereType<Map>()
@@ -355,6 +361,20 @@ class DownloadBloc extends Bloc<DownloadEvent, DownloadState> {
     emit(state.copyWith(playlistPreview: preview.copyWith(items: updated)));
   }
 
+  static String _buildSearchOrDirectUrl(PlaylistTrackItem item) {
+    final direct = item.youtubeUrl?.trim();
+    if (direct != null && direct.isNotEmpty) return direct;
+    return Uri(
+      scheme: 'https',
+      host: 'vyro.search',
+      path: '/youtube',
+      queryParameters: {
+        'artist': item.artist,
+        'title': item.title,
+      },
+    ).toString();
+  }
+
   Future<void> _onEnqueuePlaylistDownloads(
     EnqueuePlaylistDownloadsEvent event,
     Emitter<DownloadState> emit,
@@ -367,57 +387,28 @@ class DownloadBloc extends Bloc<DownloadEvent, DownloadState> {
     await _permissionService.requestStoragePermission();
     await _permissionService.requestNotificationPermission();
 
-    final directReady = <PlaylistTrackItem>[];
-    final needsSearch = <PlaylistTrackItem>[];
-    for (final item in selectedItems) {
-      if (item.youtubeUrl != null && item.youtubeUrl!.isNotEmpty) {
-        directReady.add(item);
-      } else {
-        needsSearch.add(item);
-      }
-    }
+    final batchTasks = <DownloadTask>[
+      for (final item in selectedItems)
+        _buildTaskFromPlaylistItem(
+          item,
+          youtubeUrl: _buildSearchOrDirectUrl(item),
+          mediaType: event.mediaType,
+          quality: event.quality,
+          audioFormat: event.audioFormat,
+        ),
+    ];
 
-    for (final item in directReady) {
-      final task = _buildTaskFromPlaylistItem(
-        item,
-        youtubeUrl: item.youtubeUrl!,
-        mediaType: event.mediaType,
-        quality: event.quality,
-        audioFormat: event.audioFormat,
-      );
-      await _dispatchTask(task, emit);
-    }
+    await _dispatchTasksBatch(batchTasks, emit);
 
-    if (needsSearch.isEmpty) {
-      emit(state.copyWith(
-        clearPlaylist: true,
-        clearActiveUrl: true,
-        hasMixedVideoAndPlaylist: false,
-        viewingPlaylist: false,
-      ));
-      return;
-    }
-
-    // For Spotify playlists, dismiss the card immediately or show light batch badge
-    // while background workers match & enqueue tracks 3-by-3 without blocking UI.
     emit(state.copyWith(
       clearPlaylist: true,
       clearActiveUrl: true,
       hasMixedVideoAndPlaylist: false,
       viewingPlaylist: false,
-      isBatchEnqueuing: true,
-      batchResolvedCount: 0,
-      batchTotalCount: needsSearch.length,
+      isBatchEnqueuing: false,
+      batchResolvedCount: batchTasks.length,
+      batchTotalCount: batchTasks.length,
     ));
-
-    unawaited(
-      _resolveAndEnqueueSpotifyItems(
-        needsSearch,
-        mediaType: event.mediaType,
-        quality: event.quality,
-        audioFormat: event.audioFormat,
-      ),
-    );
   }
 
   Future<void> _onEnqueueSinglePlaylistItem(
@@ -433,78 +424,14 @@ class DownloadBloc extends Bloc<DownloadEvent, DownloadState> {
     await _permissionService.requestNotificationPermission();
 
     final item = preview.items[idx];
-    String? ytUrl = item.youtubeUrl;
-    if (ytUrl == null || ytUrl.isEmpty) {
-      final match = await _youtubeExtractor.searchTrackOnYoutube(
-        item.artist,
-        item.title,
-      );
-      ytUrl = match?.url;
-      if (ytUrl == null || ytUrl.isEmpty) return;
-    }
-
     final task = _buildTaskFromPlaylistItem(
       item,
-      youtubeUrl: ytUrl,
+      youtubeUrl: _buildSearchOrDirectUrl(item),
       mediaType: event.mediaType,
       quality: event.quality,
       audioFormat: event.audioFormat,
     );
-    await _dispatchTask(task, emit);
-  }
-
-  Future<void> _resolveAndEnqueueSpotifyItems(
-    List<PlaylistTrackItem> items, {
-    required MediaType mediaType,
-    required VideoQuality quality,
-    required AudioFileFormat audioFormat,
-  }) async {
-    const int workerCount = 3;
-    int nextIdx = 0;
-    int processed = 0;
-
-    Future<void> runWorker() async {
-      while (!isClosed) {
-        final i = nextIdx++;
-        if (i >= items.length) break;
-        final item = items[i];
-        try {
-          final match = await _youtubeExtractor.searchTrackOnYoutube(
-            item.artist,
-            item.title,
-          );
-          if (!isClosed && match != null && match.url.isNotEmpty) {
-            final task = _buildTaskFromPlaylistItem(
-              item,
-              youtubeUrl: match.url,
-              mediaType: mediaType,
-              quality: quality,
-              audioFormat: audioFormat,
-            );
-            add(DispatchResolvedTaskEvent(task));
-          }
-        } catch (_) {}
-        processed++;
-        if (!isClosed) {
-          add(BatchPlaylistProgressEvent(
-            resolvedCount: processed,
-            totalCount: items.length,
-            completed: false,
-          ));
-        }
-      }
-    }
-
-    await Future.wait(
-      List.generate(workerCount.clamp(1, items.length), (_) => runWorker()),
-    );
-    if (!isClosed) {
-      add(BatchPlaylistProgressEvent(
-        resolvedCount: items.length,
-        totalCount: items.length,
-        completed: true,
-      ));
-    }
+    await _dispatchTasksBatch([task], emit);
   }
 
   DownloadTask _buildTaskFromPlaylistItem(
@@ -566,13 +493,26 @@ class DownloadBloc extends Bloc<DownloadEvent, DownloadState> {
     DownloadTask task,
     Emitter<DownloadState> emit, {
     bool clearMetadata = false,
+  }) =>
+      _dispatchTasksBatch([task], emit, clearMetadata: clearMetadata);
+
+  Future<void> _dispatchTasksBatch(
+    List<DownloadTask> tasks,
+    Emitter<DownloadState> emit, {
+    bool clearMetadata = false,
   }) async {
+    if (tasks.isEmpty) return;
     if (_useForegroundIsolate) {
-      await _backgroundService.enqueueTask(task);
-      final updatedList = [...state.tasks, task];
+      await _backgroundService.enqueueTasks(tasks);
+      final updatedList = [...state.tasks];
+      for (final task in tasks) {
+        if (!updatedList.any((t) => t.id == task.id)) {
+          updatedList.add(task);
+        }
+      }
       emit(state.copyWith(tasks: updatedList, clearMetadata: clearMetadata));
     } else {
-      _queueManager.addTask(task);
+      _queueManager.addTasks(tasks);
       if (clearMetadata) {
         emit(state.copyWith(clearMetadata: true));
       }

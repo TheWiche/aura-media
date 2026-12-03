@@ -10,6 +10,7 @@ import 'package:vyro/core/services/settings_service.dart';
 import 'package:vyro/core/services/storage_service.dart';
 import 'package:vyro/core/utils/formatters.dart';
 import 'package:vyro/features/downloader/data/datasources/generic_extractor.dart';
+import 'package:vyro/features/downloader/data/datasources/spotify_extractor.dart';
 import 'package:vyro/features/downloader/data/datasources/youtube_extractor.dart';
 import 'package:vyro/features/downloader/data/models/download_task.dart';
 
@@ -31,6 +32,7 @@ class DownloadQueueManager {
   /// Dedicated instance constructor for isolated background execution (`TaskHandler`).
   factory DownloadQueueManager.isolated({
     YoutubeExtractor? youtubeExtractor,
+    SpotifyExtractor? spotifyExtractor,
     GenericExtractor? genericExtractor,
     StorageService? storageService,
     NotificationService? notificationService,
@@ -39,6 +41,7 @@ class DownloadQueueManager {
   }) {
     return DownloadQueueManager._(
       youtubeExtractor: youtubeExtractor,
+      spotifyExtractor: spotifyExtractor,
       genericExtractor: genericExtractor,
       storageService: storageService,
       notificationService: notificationService,
@@ -48,6 +51,7 @@ class DownloadQueueManager {
   }
 
   final YoutubeExtractor _youtubeExtractor;
+  final SpotifyExtractor _spotifyExtractor;
   final GenericExtractor _genericExtractor;
   final StorageService _storageService;
   final NotificationService _notificationService;
@@ -63,12 +67,14 @@ class DownloadQueueManager {
 
   DownloadQueueManager._({
     YoutubeExtractor? youtubeExtractor,
+    SpotifyExtractor? spotifyExtractor,
     GenericExtractor? genericExtractor,
     StorageService? storageService,
     NotificationService? notificationService,
     BackgroundService? backgroundService,
     this.manageForegroundService = true,
   })  : _youtubeExtractor = youtubeExtractor ?? YoutubeExtractor(),
+        _spotifyExtractor = spotifyExtractor ?? SpotifyExtractor(),
         _genericExtractor = genericExtractor ?? GenericExtractor(),
         _storageService = storageService ?? StorageService.instance,
         _notificationService = notificationService ?? NotificationService.instance,
@@ -100,14 +106,29 @@ class DownloadQueueManager {
     _processQueue();
   }
 
-  /// Add a new task to queue
-  void addTask(DownloadTask task) {
-    final existingIndex = _tasks.indexWhere((t) => t.id == task.id);
-    if (existingIndex >= 0) {
-      _tasks[existingIndex] = task;
-    } else {
-      _tasks.add(task);
+  /// Add a new task to queue (never downgrades an already active/completed task).
+  void addTask(DownloadTask task) => addTasks([task]);
+
+  /// Atomically adds a batch of tasks to the queue without overwriting
+  /// currently active or completed items, then triggers a single queue cycle.
+  void addTasks(List<DownloadTask> incoming) {
+    if (incoming.isEmpty) return;
+    bool changed = false;
+    for (final task in incoming) {
+      final existingIndex = _tasks.indexWhere((t) => t.id == task.id);
+      if (existingIndex >= 0) {
+        final existing = _tasks[existingIndex];
+        if (!existing.isActive &&
+            existing.status != DownloadStatus.completed) {
+          _tasks[existingIndex] = task;
+          changed = true;
+        }
+      } else {
+        _tasks.add(task);
+        changed = true;
+      }
     }
+    if (!changed) return;
     _notifyListeners();
     _processQueue();
   }
@@ -334,7 +355,80 @@ class DownloadQueueManager {
         }
       }
 
-      // 1. Resolve Stream(s)
+      // 1. Resolve Stream(s) — including lazy Spotify / Vyro-Search targets
+      var resolvedUrl = task.url.trim();
+      var resolvedTitle = task.title;
+      var resolvedAuthor = task.author;
+      var resolvedThumb = task.thumbnailUrl;
+
+      Future<YoutubeSearchMatch?> searchWithRetry(
+        String artist,
+        String title,
+      ) async {
+        for (int attempt = 0; attempt < 2; attempt++) {
+          final found =
+              await _youtubeExtractor.searchTrackOnYoutube(artist, title);
+          if (found != null && found.url.isNotEmpty) return found;
+          if (attempt == 0 && !execution.isCanceled && !execution.isPaused) {
+            await Future<void>.delayed(const Duration(milliseconds: 250));
+          }
+        }
+        return null;
+      }
+
+      final uri = Uri.tryParse(resolvedUrl);
+      if (uri != null &&
+          uri.host.toLowerCase() == 'vyro.search' &&
+          uri.path.contains('youtube')) {
+        final qArtist = (uri.queryParameters['artist'] ?? '').trim();
+        final qTitle = (uri.queryParameters['title'] ?? '').trim();
+        final match = await searchWithRetry(
+          qArtist.isNotEmpty ? qArtist : (resolvedAuthor ?? ''),
+          qTitle.isNotEmpty ? qTitle : resolvedTitle,
+        );
+        if (execution.isCanceled || execution.isPaused) return;
+        if (match == null) {
+          throw Exception(
+            'No se encontró "$resolvedTitle" en YouTube para descargar.',
+          );
+        }
+        resolvedUrl = match.url;
+        final idx = _tasks.indexWhere((t) => t.id == task.id);
+        if (idx >= 0) {
+          _tasks[idx] = _tasks[idx].copyWith(url: resolvedUrl);
+          _notifyListeners();
+        }
+      } else if (SpotifyExtractor.isSpotifyUrl(resolvedUrl)) {
+        final sp = await _spotifyExtractor.fetchTrackInfo(resolvedUrl);
+        if (execution.isCanceled || execution.isPaused) return;
+        final match = await searchWithRetry(sp.artist, sp.title);
+        if (execution.isCanceled || execution.isPaused) return;
+        if (match == null) {
+          final label = sp.artist.isNotEmpty
+              ? '${sp.artist} - ${sp.title}'
+              : sp.title;
+          throw Exception(
+            'No se encontró "$label" en YouTube para descargar.',
+          );
+        }
+        resolvedUrl = match.url;
+        resolvedTitle = sp.artist.isNotEmpty
+            ? '${sp.artist} - ${sp.title}'
+            : sp.title;
+        if (sp.artist.isNotEmpty) resolvedAuthor = sp.artist;
+        resolvedThumb ??= sp.thumbnailUrl;
+        final idx = _tasks.indexWhere((t) => t.id == task.id);
+        if (idx >= 0) {
+          _tasks[idx] = _tasks[idx].copyWith(
+            url: resolvedUrl,
+            title: resolvedTitle,
+            author: resolvedAuthor,
+            thumbnailUrl: resolvedThumb,
+          );
+          _notifyListeners();
+        }
+      }
+
       late Stream<List<int>> primaryStream;
       Stream<List<int>>? secondaryAudioStream;
       int totalBytes = task.totalBytes;
@@ -352,7 +446,7 @@ class DownloadQueueManager {
             ? (task.fileExtension.isNotEmpty ? task.fileExtension : audioExtPref)
             : audioExtPref;
         final resolved = await _youtubeExtractor.resolveStream(
-          url: task.url,
+          url: resolvedUrl,
           mediaType: task.mediaType,
           quality: task.quality,
           audioExtension: targetAudioExt,
@@ -373,11 +467,11 @@ class DownloadQueueManager {
         }
       }
 
-      if (YoutubeExtractor.isYoutubeUrl(task.url)) {
+      if (YoutubeExtractor.isYoutubeUrl(resolvedUrl)) {
         await bindYoutubeResolution(forceMuxedFallback: false);
       } else {
         final genericResult = await _genericExtractor.resolveStream(
-          url: task.url,
+          url: resolvedUrl,
           mediaType: task.mediaType,
         );
         totalBytes = genericResult.totalBytes;
@@ -395,8 +489,8 @@ class DownloadQueueManager {
 
       // 2. Prepare target file paths (separate Audio/Video directories & temp in cache)
       final baseTitle = _buildFileBaseName(
-        title: task.title,
-        author: task.author,
+        title: resolvedTitle,
+        author: resolvedAuthor,
         includeAuthor: includeAuthor,
       );
       final sanitizedTitle = Formatters.sanitizeFileName(baseTitle);
@@ -572,9 +666,10 @@ class DownloadQueueManager {
           );
         } catch (e) {
           if (execution.isCanceled || execution.isPaused) return;
-          final canRetryAudioWithMuxed = YoutubeExtractor.isYoutubeUrl(task.url) &&
-              task.mediaType == MediaType.audio &&
-              !requiresAudioExtraction;
+          final canRetryAudioWithMuxed =
+              YoutubeExtractor.isYoutubeUrl(resolvedUrl) &&
+                  task.mediaType == MediaType.audio &&
+                  !requiresAudioExtraction;
           if (!canRetryAudioWithMuxed) rethrow;
 
           await _safeDeleteFile(tempFile!);
