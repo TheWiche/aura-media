@@ -576,6 +576,7 @@ class MusicPlayerCubit extends Cubit<MusicPlayerState> {
       if (additions.isEmpty || isClosed) return;
 
       emit(state.copyWith(queue: [...state.queue, ...additions]));
+      _scheduleNextTrackPrefetch(state.currentIndex);
     } catch (_) {}
   }
 
@@ -583,6 +584,9 @@ class MusicPlayerCubit extends Cubit<MusicPlayerState> {
     final existingIdx = state.queue.indexWhere((t) => t.path == track.path);
     if (existingIdx >= 0) return;
     emit(state.copyWith(queue: [...state.queue, track]));
+    if (state.currentIndex >= 0 && state.queue.length - state.currentIndex <= 3) {
+      _scheduleNextTrackPrefetch(state.currentIndex);
+    }
   }
 
   void playNextInQueue(VyroAudioTrack track) {
@@ -603,6 +607,9 @@ class MusicPlayerCubit extends Cubit<MusicPlayerState> {
         : nextQueue.length;
     nextQueue.insert(insertAt, track);
     emit(state.copyWith(queue: nextQueue, currentIndex: adjustedCurrent));
+    if (adjustedCurrent >= 0) {
+      _scheduleNextTrackPrefetch(adjustedCurrent);
+    }
   }
 
   Future<void> playQueueIndex(int index) async {
@@ -661,7 +668,11 @@ class MusicPlayerCubit extends Cubit<MusicPlayerState> {
     return tracked;
   }
 
-  void _warmTopExploreUrls(List<VyroAudioTrack> tracks) {
+  void _warmTopExploreUrls(
+    List<VyroAudioTrack> tracks, {
+    int urlLimit = 5,
+    int bytePrefetchLimit = 2,
+  }) {
     if (isClosed || tracks.isEmpty) return;
     final candidates = tracks
         .where(
@@ -671,55 +682,105 @@ class MusicPlayerCubit extends Cubit<MusicPlayerState> {
               t.effectiveVideoId != null &&
               !_resolvedStreamCache.containsKey(t.effectiveVideoId),
         )
-        .take(2)
+        .take(urlLimit)
         .toList();
-    for (final t in candidates) {
-      final vid = t.effectiveVideoId!;
-      unawaited(
-        _resolveStreamInfo(vid).then<void>((info) {
-          if (!isClosed && candidates.first.effectiveVideoId == vid) {
-            unawaited(
-              _playerService.prefetchStream(
-                videoId: vid,
-                streamUrl: info.streamUrl,
-                userAgent: info.userAgent,
-                maxBytes: 196608,
-              ),
-            );
-          }
-        }).catchError((_) {}),
-      );
-    }
+    if (candidates.isEmpty) return;
+
+    unawaited(_runExploreWarmup(candidates, bytePrefetchLimit));
   }
 
-  void _scheduleNextTrackPrefetch(int currentIndex) {
-    _nextPrefetchTimer?.cancel();
-    if (currentIndex < 0 || currentIndex + 1 >= state.queue.length) return;
-    final nextTrack = state.queue[currentIndex + 1];
-    final vid = nextTrack.effectiveVideoId;
-    if (!nextTrack.isStreamTrack ||
-        vid == null ||
-        vid.isEmpty ||
-        _cachedVideoIdsSet.contains(vid)) {
-      return;
-    }
-
-    _nextPrefetchTimer = Timer(const Duration(seconds: 2), () {
+  Future<void> _runExploreWarmup(
+    List<VyroAudioTrack> candidates,
+    int bytePrefetchLimit,
+  ) async {
+    for (int i = 0; i < candidates.length; i++) {
       if (isClosed) return;
-      unawaited(
-        _resolveStreamInfo(vid).then<void>((info) {
-          if (isClosed) return;
+      final vid = candidates[i].effectiveVideoId;
+      if (vid == null || vid.isEmpty) continue;
+      try {
+        final info = await _resolveStreamInfo(vid);
+        if (isClosed) return;
+        if (i < bytePrefetchLimit) {
           unawaited(
             _playerService.prefetchStream(
               videoId: vid,
               streamUrl: info.streamUrl,
               userAgent: info.userAgent,
-              maxBytes: 196608,
+              maxBytes: 262144,
             ),
           );
-        }).catchError((_) {}),
-      );
+        }
+      } catch (_) {}
+    }
+  }
+
+  void prewarmConnections() {
+    if (streamResolver != null) return;
+    YoutubeExtractor.warmUpConnections();
+  }
+
+  void warmVisibleExploreTracks(List<VyroAudioTrack> visibleTracks) {
+    _warmTopExploreUrls(visibleTracks, urlLimit: 3, bytePrefetchLimit: 1);
+  }
+
+  List<VyroAudioTrack> _upcomingQueueTargets(int currentIndex, {int count = 2}) {
+    final len = state.queue.length;
+    if (currentIndex < 0 || len <= 1) return const [];
+    final targets = <VyroAudioTrack>[];
+    final seenVids = <String>{};
+    final currentVid = state.queue[currentIndex].effectiveVideoId;
+    if (currentVid != null) seenVids.add(currentVid);
+
+    for (int offset = 1; offset <= count; offset++) {
+      int idx = currentIndex + offset;
+      if (idx >= len) {
+        if (state.repeatMode == VyroRepeatMode.all) {
+          idx = idx % len;
+        } else {
+          break;
+        }
+      }
+      if (idx == currentIndex) continue;
+      final candidate = state.queue[idx];
+      final vid = candidate.effectiveVideoId;
+      if (candidate.isStreamTrack &&
+          vid != null &&
+          vid.isNotEmpty &&
+          !_cachedVideoIdsSet.contains(vid) &&
+          seenVids.add(vid)) {
+        targets.add(candidate);
+      }
+    }
+    return targets;
+  }
+
+  void _scheduleNextTrackPrefetch(int currentIndex) {
+    _nextPrefetchTimer?.cancel();
+    final targets = _upcomingQueueTargets(currentIndex, count: 2);
+    if (targets.isEmpty) return;
+
+    _nextPrefetchTimer = Timer(const Duration(milliseconds: 650), () {
+      if (isClosed) return;
+      unawaited(_prefetchTargetsSequentially(targets));
     });
+  }
+
+  Future<void> _prefetchTargetsSequentially(List<VyroAudioTrack> targets) async {
+    for (final track in targets) {
+      if (isClosed) return;
+      final vid = track.effectiveVideoId;
+      if (vid == null || vid.isEmpty) continue;
+      try {
+        final info = await _resolveStreamInfo(vid);
+        if (isClosed) return;
+        await _playerService.prefetchStream(
+          videoId: vid,
+          streamUrl: info.streamUrl,
+          userAgent: info.userAgent,
+          maxBytes: 262144,
+        );
+      } catch (_) {}
+    }
   }
 
   void _scheduleCacheStatsRefresh() {

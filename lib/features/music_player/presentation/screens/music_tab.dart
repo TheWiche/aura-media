@@ -56,6 +56,16 @@ class _MusicTabState extends State<MusicTab> {
   String _localQuery = '';
 
   @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        context.read<MusicPlayerCubit>().prewarmConnections();
+      }
+    });
+  }
+
+  @override
   void dispose() {
     _onlineSearchController.dispose();
     _localSearchController.dispose();
@@ -647,9 +657,20 @@ class _MusicTabState extends State<MusicTab> {
                     )
                   : NotificationListener<ScrollNotification>(
                       onNotification: (notification) {
-                        if (notification.metrics.pixels >=
-                            notification.metrics.maxScrollExtent - 300) {
+                        final metrics = notification.metrics;
+                        if (metrics.pixels >= metrics.maxScrollExtent - 300) {
                           cubit.loadMoreOnlineMusic();
+                        }
+                        if (notification is ScrollEndNotification &&
+                            state.exploreTracks.isNotEmpty) {
+                          final firstIdx = (metrics.pixels / 70.0)
+                              .floor()
+                              .clamp(0, state.exploreTracks.length - 1);
+                          final endIdx = (firstIdx + 5)
+                              .clamp(0, state.exploreTracks.length);
+                          cubit.warmVisibleExploreTracks(
+                            state.exploreTracks.sublist(firstIdx, endIdx),
+                          );
                         }
                         return false;
                       },

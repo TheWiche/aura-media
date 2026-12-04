@@ -1815,8 +1815,24 @@ class YoutubeExtractor {
   static final http.Client _fastDirectHttp = http.Client();
   static final Map<String, _CachedPlaybackEntry> _playbackUrlCache = {};
   static final Map<String, Future<PlaybackStreamInfo>> _inflightPlayback = {};
+  static DateTime? _lastWarmupAt;
   static const String _kAndroidVrUa =
       'com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip';
+
+  /// Opens a persistent HTTP/TLS socket to youtubei.googleapis.com in advance
+  /// so the very first track tap pays zero TCP/TLS handshake cost.
+  static void warmUpConnections() {
+    final now = DateTime.now();
+    if (_lastWarmupAt != null &&
+        now.difference(_lastWarmupAt!) < const Duration(minutes: 2)) {
+      return;
+    }
+    _lastWarmupAt = now;
+    _fastDirectHttp
+        .get(Uri.parse('https://youtubei.googleapis.com/generate_204'))
+        .timeout(const Duration(seconds: 3))
+        .then<void>((_) {}, onError: (_) {});
+  }
 
   /// Returns a valid in-memory cached stream if resolved within the last 90 minutes.
   PlaybackStreamInfo? getCachedPlaybackStream(

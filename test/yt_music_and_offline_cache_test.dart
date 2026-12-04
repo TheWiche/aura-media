@@ -24,6 +24,7 @@ class _TestStreamAudioPlayerService implements VyroAudioPlayerService {
 
   List<VyroAudioTrack> localTracks = const [];
   final Set<String> cachedVideoIds = {};
+  final List<String> prefetchedVideoIds = [];
   int playStreamCalls = 0;
   String? lastStreamVideoId;
   String? lastStreamUrl;
@@ -111,7 +112,9 @@ class _TestStreamAudioPlayerService implements VyroAudioPlayerService {
     required String streamUrl,
     String? userAgent,
     int maxBytes = 196608,
-  }) async {}
+  }) async {
+    prefetchedVideoIds.add(videoId);
+  }
 
   @override
   Future<NativePlayerStateEvent> pause() async =>
@@ -611,6 +614,63 @@ void main() {
       await cubit.setExploreFilter(YtMusicSearchFilter.videos);
       expect(cubit.state.exploreFilter, YtMusicSearchFilter.videos);
       expect(cubit.state.exploreTracks.first.title, 'Morena (Video Oficial)');
+
+      await cubit.close();
+    });
+
+    test(
+        'Predictively resolves and prefetches the next 2 tracks in queue after playback begins',
+        () async {
+      final fakeService = _TestStreamAudioPlayerService();
+      final qTracks = const [
+        VyroAudioTrack(
+          path: 'ytm://q_1',
+          videoId: 'q_1',
+          title: 'Song 1',
+          isOnlineTrack: true,
+        ),
+        VyroAudioTrack(
+          path: 'ytm://q_2',
+          videoId: 'q_2',
+          title: 'Song 2',
+          isOnlineTrack: true,
+        ),
+        VyroAudioTrack(
+          path: 'ytm://q_3',
+          videoId: 'q_3',
+          title: 'Song 3',
+          isOnlineTrack: true,
+        ),
+        VyroAudioTrack(
+          path: 'ytm://q_4',
+          videoId: 'q_4',
+          title: 'Song 4',
+          isOnlineTrack: true,
+        ),
+      ];
+
+      final resolvedIds = <String>[];
+      final cubit = MusicPlayerCubit(
+        playerService: fakeService,
+        streamResolver: (vid, _) async {
+          resolvedIds.add(vid);
+          return PlaybackStreamInfo(
+            videoId: vid,
+            streamUrl: 'https://cdn.example.com/$vid.m4a',
+            userAgent: 'TestUA',
+          );
+        },
+      );
+
+      await cubit.playTrack(qTracks.first, queue: qTracks);
+      expect(resolvedIds, ['q_1']);
+      expect(fakeService.prefetchedVideoIds, isEmpty);
+
+      // After 750ms playback grace window, both q_2 and q_3 are predictively prefetched
+      await Future<void>.delayed(const Duration(milliseconds: 750));
+      expect(resolvedIds, containsAllInOrder(['q_1', 'q_2', 'q_3']));
+      expect(resolvedIds.contains('q_4'), isFalse);
+      expect(fakeService.prefetchedVideoIds, ['q_2', 'q_3']);
 
       await cubit.close();
     });

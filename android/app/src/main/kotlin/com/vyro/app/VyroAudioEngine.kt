@@ -15,6 +15,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.Process
 import android.provider.MediaStore
 import android.util.Size
 import androidx.annotation.OptIn
@@ -45,6 +46,7 @@ import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.Executors
 
@@ -62,7 +64,10 @@ object VyroAudioEngine {
     private const val STREAM_CACHE_PREFIX = "ytm_"
 
     private val executor = Executors.newSingleThreadExecutor()
-    private val prefetchExecutor = Executors.newSingleThreadExecutor()
+    private val prefetchExecutor = Executors.newFixedThreadPool(2)
+    private val activePrefetchIds = ConcurrentHashMap.newKeySet<String>()
+    @Volatile
+    private var activePlaybackVideoId: String? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private val lock = Any()
 
@@ -687,6 +692,7 @@ object VyroAudioEngine {
 
         mainHandler.removeCallbacks(progressRunnable)
         requestAudioFocus(context)
+        activePlaybackVideoId = null
 
         synchronized(lock) {
             val player = acquireOrReusePlayerLocked(context)
@@ -774,6 +780,7 @@ object VyroAudioEngine {
 
         mainHandler.removeCallbacks(progressRunnable)
         requestAudioFocus(context)
+        activePlaybackVideoId = videoId
 
         val streamPathKey = "ytm://$videoId"
         val cachedArtFile = File(context.cacheDir, "thumb_ytm_${md5(videoId)}.jpg")
@@ -840,36 +847,48 @@ object VyroAudioEngine {
         userAgent: String?,
         maxBytes: Long,
     ) {
-        prefetchExecutor.execute {
-            val cache = getOrCreateCache(context)
-            val cacheKey = "$STREAM_CACHE_PREFIX$videoId"
-            val alreadyCached = try {
-                cache.getCachedBytes(cacheKey, 0L, 64L * 1024L) >= 64L * 1024L
-            } catch (_: Exception) {
-                false
-            }
-            if (alreadyCached) return@execute
+        if (videoId == activePlaybackVideoId) return
+        if (!activePrefetchIds.add(videoId)) return
 
-            val dataSource = buildCacheDataSourceFactory(cache, userAgent).createDataSource()
+        prefetchExecutor.execute {
             try {
-                val spec = DataSpec.Builder()
-                    .setUri(streamUrl)
-                    .setKey(cacheKey)
-                    .setPosition(0L)
-                    .setLength(maxBytes)
-                    .build()
-                dataSource.open(spec)
-                val buf = ByteArray(16 * 1024)
-                var totalRead = 0L
-                while (totalRead < maxBytes) {
-                    val toRead = minOf(buf.size.toLong(), maxBytes - totalRead).toInt()
-                    val n = dataSource.read(buf, 0, toRead)
-                    if (n == C.RESULT_END_OF_INPUT) break
-                    if (n > 0) totalRead += n
+                try {
+                    Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
+                } catch (_: Exception) {}
+
+                if (videoId == activePlaybackVideoId) return@execute
+                val cache = getOrCreateCache(context)
+                val cacheKey = "$STREAM_CACHE_PREFIX$videoId"
+                val alreadyCached = try {
+                    cache.getCachedBytes(cacheKey, 0L, 128L * 1024L) >= 128L * 1024L
+                } catch (_: Exception) {
+                    false
                 }
-            } catch (_: Exception) {
+                if (alreadyCached) return@execute
+
+                val dataSource = buildCacheDataSourceFactory(cache, userAgent).createDataSource()
+                try {
+                    val spec = DataSpec.Builder()
+                        .setUri(streamUrl)
+                        .setKey(cacheKey)
+                        .setPosition(0L)
+                        .setLength(maxBytes)
+                        .build()
+                    dataSource.open(spec)
+                    val buf = ByteArray(16 * 1024)
+                    var totalRead = 0L
+                    while (totalRead < maxBytes && videoId != activePlaybackVideoId) {
+                        val toRead = minOf(buf.size.toLong(), maxBytes - totalRead).toInt()
+                        val n = dataSource.read(buf, 0, toRead)
+                        if (n == C.RESULT_END_OF_INPUT) break
+                        if (n > 0) totalRead += n
+                    }
+                } catch (_: Exception) {
+                } finally {
+                    try { dataSource.close() } catch (_: Exception) {}
+                }
             } finally {
-                try { dataSource.close() } catch (_: Exception) {}
+                activePrefetchIds.remove(videoId)
             }
         }
     }
@@ -1478,7 +1497,7 @@ private class VyroYoutubeChunkedDataSource(
     private val upstream: DataSource,
 ) : DataSource {
     companion object {
-        private const val FIRST_CHUNK_BYTES = 262_144L   // 256 KB instant startup burst
+        private const val FIRST_CHUNK_BYTES = 131_072L   // 128 KB ultra-fast startup burst
         private const val NEXT_CHUNK_BYTES = 1_048_576L  // 1 MB high-throughput segments
     }
 
