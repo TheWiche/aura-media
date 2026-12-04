@@ -1,4 +1,5 @@
 import 'package:equatable/equatable.dart';
+import '../../data/datasources/yt_music_service.dart';
 import '../../data/models/vyro_audio_track.dart';
 
 class MusicPlayerState extends Equatable {
@@ -16,7 +17,10 @@ class MusicPlayerState extends Equatable {
   final List<String> recentPaths;
   final bool isScanning;
   final bool isSearchingOnline;
+  final bool isLoadingMoreOnline;
   final String exploreQuery;
+  final YtMusicSearchFilter exploreFilter;
+  final String? exploreContinuationToken;
   final String activeCategoryId;
   final int cacheSizeBytes;
   final int cacheLimitMb;
@@ -52,7 +56,10 @@ class MusicPlayerState extends Equatable {
     this.recentPaths = const [],
     this.isScanning = false,
     this.isSearchingOnline = false,
+    this.isLoadingMoreOnline = false,
     this.exploreQuery = '',
+    this.exploreFilter = YtMusicSearchFilter.all,
+    this.exploreContinuationToken,
     this.activeCategoryId = 'top',
     this.cacheSizeBytes = 0,
     this.cacheLimitMb = 500,
@@ -139,7 +146,11 @@ class MusicPlayerState extends Equatable {
     List<String>? recentPaths,
     bool? isScanning,
     bool? isSearchingOnline,
+    bool? isLoadingMoreOnline,
     String? exploreQuery,
+    YtMusicSearchFilter? exploreFilter,
+    String? exploreContinuationToken,
+    bool clearExploreContinuation = false,
     String? activeCategoryId,
     int? cacheSizeBytes,
     int? cacheLimitMb,
@@ -175,7 +186,12 @@ class MusicPlayerState extends Equatable {
       recentPaths: recentPaths ?? this.recentPaths,
       isScanning: isScanning ?? this.isScanning,
       isSearchingOnline: isSearchingOnline ?? this.isSearchingOnline,
+      isLoadingMoreOnline: isLoadingMoreOnline ?? this.isLoadingMoreOnline,
       exploreQuery: exploreQuery ?? this.exploreQuery,
+      exploreFilter: exploreFilter ?? this.exploreFilter,
+      exploreContinuationToken: clearExploreContinuation
+          ? null
+          : (exploreContinuationToken ?? this.exploreContinuationToken),
       activeCategoryId: activeCategoryId ?? this.activeCategoryId,
       cacheSizeBytes: cacheSizeBytes ?? this.cacheSizeBytes,
       cacheLimitMb: cacheLimitMb ?? this.cacheLimitMb,
@@ -215,7 +231,10 @@ class MusicPlayerState extends Equatable {
         recentPaths,
         isScanning,
         isSearchingOnline,
+        isLoadingMoreOnline,
         exploreQuery,
+        exploreFilter,
+        exploreContinuationToken,
         activeCategoryId,
         cacheSizeBytes,
         cacheLimitMb,

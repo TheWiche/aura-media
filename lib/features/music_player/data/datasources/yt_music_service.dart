@@ -2,6 +2,30 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 import '../models/vyro_audio_track.dart';
 
+enum YtMusicSearchFilter {
+  all,
+  songs,
+  videos,
+}
+
+extension YtMusicSearchFilterExtension on YtMusicSearchFilter {
+  String get label => switch (this) {
+        YtMusicSearchFilter.all => 'Todo',
+        YtMusicSearchFilter.songs => 'Canciones',
+        YtMusicSearchFilter.videos => 'Videos',
+      };
+}
+
+class YtMusicSearchPage {
+  final List<VyroAudioTrack> tracks;
+  final String? continuationToken;
+
+  const YtMusicSearchPage({
+    this.tracks = const [],
+    this.continuationToken,
+  });
+}
+
 class YtMusicCategory {
   final String id;
   final String label;
@@ -15,7 +39,8 @@ class YtMusicCategory {
 }
 
 /// Innertube YouTube Music (`WEB_REMIX`) service modeled after Metrolist's
-/// direct Innertube client: fast song search and endless Up Next queues.
+/// direct Innertube client: fast song/video search, continuation pagination,
+/// and endless Up Next queues.
 class YtMusicService {
   YtMusicService({http.Client? client}) : _client = client ?? http.Client();
 
@@ -23,6 +48,7 @@ class YtMusicService {
 
   static const String _baseUrl = 'https://music.youtube.com/youtubei/v1';
   static const String _songsSearchParams = 'EgWKAQIIAWoMEAMQBBAJEAoQBRAV';
+  static const String _videosSearchParams = 'EgWKAQIQAWoMEAMQBBAJEAoQBRAV';
   static const Map<String, dynamic> _clientContext = {
     'client': {
       'clientName': 'WEB_REMIX',
@@ -49,38 +75,91 @@ class YtMusicService {
             'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
       };
 
-  /// Searches YT Music Songs (`EgWKAQIIAWoMEAMQBBAJEAoQBRAV`). Falls back to
-  /// general search if the filtered query yields nothing.
-  Future<List<VyroAudioTrack>> searchSongs(
+  /// Searches YT Music catalog with filter support & continuation pagination.
+  Future<YtMusicSearchPage> searchCatalogPage(
     String query, {
-    int limit = 30,
+    YtMusicSearchFilter filter = YtMusicSearchFilter.all,
+    String? continuationToken,
   }) async {
+    if (continuationToken != null && continuationToken.isNotEmpty) {
+      try {
+        return await _postSearchPage(continuationToken: continuationToken);
+      } catch (_) {
+        return const YtMusicSearchPage();
+      }
+    }
+
     final trimmed = query.trim();
-    if (trimmed.isEmpty) return const [];
+    if (trimmed.isEmpty) return const YtMusicSearchPage();
 
     try {
-      final filtered = await _postSearch(
-        trimmed,
-        params: _songsSearchParams,
-      );
-      if (filtered.isNotEmpty) {
-        return filtered.take(limit).toList();
+      if (filter == YtMusicSearchFilter.all) {
+        final results = await Future.wait([
+          _postSearchPage(query: trimmed, params: _songsSearchParams),
+          _postSearchPage(query: trimmed, params: _videosSearchParams),
+        ]);
+        final songsPage = results[0];
+        final videosPage = results[1];
+        final merged = _mergeUniqueTracks([songsPage.tracks, videosPage.tracks]);
+        if (merged.isNotEmpty) {
+          return YtMusicSearchPage(
+            tracks: merged,
+            continuationToken: songsPage.continuationToken ?? videosPage.continuationToken,
+          );
+        }
+        return await _postSearchPage(query: trimmed);
       }
-      final broad = await _postSearch(trimmed);
-      return broad.take(limit).toList();
+
+      final params = filter == YtMusicSearchFilter.videos
+          ? _videosSearchParams
+          : _songsSearchParams;
+      final page1 = await _postSearchPage(query: trimmed, params: params);
+      if (page1.tracks.isEmpty) {
+        return await _postSearchPage(query: trimmed);
+      }
+
+      // Auto-fetch page 2 immediately if page 1 has continuation so users get ~40 items upfront
+      if (page1.continuationToken != null) {
+        final page2 = await _postSearchPage(
+          continuationToken: page1.continuationToken,
+        );
+        final merged = _mergeUniqueTracks([page1.tracks, page2.tracks]);
+        return YtMusicSearchPage(
+          tracks: merged,
+          continuationToken: page2.continuationToken ?? page1.continuationToken,
+        );
+      }
+      return page1;
     } catch (_) {
-      return const [];
+      return const YtMusicSearchPage();
     }
   }
 
-  Future<List<VyroAudioTrack>> _postSearch(
+  /// Backward-compatible wrapper returning up to [limit] tracks.
+  Future<List<VyroAudioTrack>> searchSongs(
     String query, {
+    int limit = 40,
+  }) async {
+    final page = await searchCatalogPage(
+      query,
+      filter: YtMusicSearchFilter.songs,
+    );
+    return page.tracks.take(limit).toList();
+  }
+
+  Future<YtMusicSearchPage> _postSearchPage({
+    String? query,
     String? params,
+    String? continuationToken,
   }) async {
     final payload = <String, dynamic>{
       'context': _clientContext,
-      'query': query,
-      'params': ?params,
+      if (continuationToken != null && continuationToken.isNotEmpty)
+        'continuation': continuationToken
+      else ...{
+        'query': query ?? '',
+        'params': ?params,
+      },
     };
     final response = await _client
         .post(
@@ -90,11 +169,33 @@ class YtMusicService {
         )
         .timeout(const Duration(seconds: 10));
     if (response.statusCode < 200 || response.statusCode >= 300) {
-      return const [];
+      return const YtMusicSearchPage();
     }
     final json = jsonDecode(response.body);
-    if (json is! Map<String, dynamic>) return const [];
-    return parseSearchSongsResponse(json);
+    if (json is! Map<String, dynamic>) return const YtMusicSearchPage();
+    return parseSearchPageResponse(json);
+  }
+
+  static List<VyroAudioTrack> _mergeUniqueTracks(
+    List<List<VyroAudioTrack>> groups,
+  ) {
+    final seen = <String>{};
+    final out = <VyroAudioTrack>[];
+    final maxLen = groups.fold<int>(
+      0,
+      (prev, g) => g.length > prev ? g.length : prev,
+    );
+    for (int i = 0; i < maxLen; i++) {
+      for (final g in groups) {
+        if (i >= g.length) continue;
+        final t = g[i];
+        final key = t.effectiveVideoId ?? t.path;
+        if (seen.add(key)) {
+          out.add(t);
+        }
+      }
+    }
+    return out;
   }
 
   /// Fetches YT Music Up Next radio recommendations for a seed [videoId].
@@ -126,6 +227,22 @@ class YtMusicService {
     } catch (_) {
       return const [];
     }
+  }
+
+  /// Parses both tracks and continuation token out of Innertube `/search` JSON.
+  static YtMusicSearchPage parseSearchPageResponse(Map<String, dynamic> root) {
+    final tracks = parseSearchSongsResponse(root);
+    final contHolders = <Map<String, dynamic>>[];
+    _collectMapsByKey(root, 'nextContinuationData', contHolders);
+    String? token;
+    for (final c in contHolders) {
+      final candidate = (c['continuation'] as String?)?.trim();
+      if (candidate != null && candidate.isNotEmpty) {
+        token = candidate;
+        break;
+      }
+    }
+    return YtMusicSearchPage(tracks: tracks, continuationToken: token);
   }
 
   /// Parses `musicResponsiveListItemRenderer` objects out of Innertube `/search` JSON.

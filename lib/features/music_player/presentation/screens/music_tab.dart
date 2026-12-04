@@ -245,8 +245,11 @@ class _MusicTabState extends State<MusicTab> {
             prev.libraryTracks != curr.libraryTracks ||
             prev.exploreTracks != curr.exploreTracks ||
             prev.exploreQuery != curr.exploreQuery ||
+            prev.exploreFilter != curr.exploreFilter ||
+            prev.exploreContinuationToken != curr.exploreContinuationToken ||
             prev.activeCategoryId != curr.activeCategoryId ||
             prev.isSearchingOnline != curr.isSearchingOnline ||
+            prev.isLoadingMoreOnline != curr.isLoadingMoreOnline ||
             prev.cacheSizeBytes != curr.cacheSizeBytes ||
             prev.cacheLimitMb != curr.cacheLimitMb ||
             prev.cachedTrackCount != curr.cachedTrackCount ||
@@ -498,39 +501,78 @@ class _MusicTabState extends State<MusicTab> {
           ),
         ),
 
-        // Mood / Genre Chips
-        SizedBox(
-          height: 36,
-          child: ListView.separated(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 20),
-            itemCount: YtMusicService.quickCategories.length,
-            separatorBuilder: (_, _) => const SizedBox(width: 8),
-            itemBuilder: (_, index) {
-              final category = YtMusicService.quickCategories[index];
-              final isSelected = state.exploreTracks.isNotEmpty &&
-                  state.activeCategoryId == category.id;
-              return ActionChip(
-                label: Text(category.label),
-                backgroundColor: isSelected ? tokens.primary : tokens.surface,
-                side: BorderSide(
-                  color: isSelected ? tokens.primary : tokens.border,
-                ),
-                labelStyle: VyroTypography.bodySmall.copyWith(
-                  color: isSelected ? tokens.onPrimary : tokens.textPrimary,
-                  fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
-                ),
-                onPressed: () {
-                  _onlineSearchController.text = category.searchQuery;
-                  cubit.loadExploreCategory(category);
-                },
-              );
-            },
+        // Mood / Genre Chips when browsing idle OR compact result Filter Bar (Todo / Canciones / Videos) during search
+        if (state.exploreQuery.isEmpty && state.exploreTracks.isEmpty) ...[
+          SizedBox(
+            height: 34,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 20),
+              itemCount: YtMusicService.quickCategories.length,
+              separatorBuilder: (_, _) => const SizedBox(width: 8),
+              itemBuilder: (_, index) {
+                final category = YtMusicService.quickCategories[index];
+                final isSelected = state.exploreTracks.isNotEmpty &&
+                    state.activeCategoryId == category.id;
+                return ActionChip(
+                  label: Text(category.label),
+                  backgroundColor: isSelected ? tokens.primary : tokens.surface,
+                  side: BorderSide(
+                    color: isSelected ? tokens.primary : tokens.border,
+                  ),
+                  labelStyle: VyroTypography.bodySmall.copyWith(
+                    color: isSelected ? tokens.onPrimary : tokens.textPrimary,
+                    fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
+                  ),
+                  onPressed: () {
+                    _onlineSearchController.text = category.searchQuery;
+                    cubit.loadExploreCategory(category);
+                  },
+                );
+              },
+            ),
           ),
-        ),
-        const SizedBox(height: 10),
+          const SizedBox(height: 10),
+        ] else ...[
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+            child: Row(
+              children: [
+                Expanded(
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: YtMusicSearchFilter.values.map((filter) {
+                        final active = state.exploreFilter == filter;
+                        return Padding(
+                          padding: const EdgeInsets.only(right: 6),
+                          child: _SubTabPill(
+                            label: filter.label,
+                            active: active,
+                            tokens: tokens,
+                            onTap: () => cubit.setExploreFilter(filter),
+                          ),
+                        );
+                      }).toList(),
+                    ),
+                  ),
+                ),
+                if (state.exploreTracks.isNotEmpty)
+                  Text(
+                    '${state.exploreTracks.length}${state.exploreContinuationToken != null ? '+' : ''}',
+                    style: VyroTypography.metricSmall.copyWith(
+                      color: tokens.textSecondary,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
 
-        if (hasCache)
+        if (hasCache &&
+            state.exploreQuery.isEmpty &&
+            state.exploreTracks.isEmpty)
           Padding(
             padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
             child: InkWell(
@@ -603,44 +645,89 @@ class _MusicTabState extends State<MusicTab> {
                           setState(() => _subTab = _MusicSubTab.offline),
                       onListenMusic: widget.onListenMusic,
                     )
-                  : ListView.builder(
-                      padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
-                      itemExtent: 76,
-                      itemCount: state.exploreTracks.length,
-                      itemBuilder: (context, index) {
-                        final track = state.exploreTracks[index];
-                        final isActive =
-                            state.currentTrack?.path == track.path;
-                        return RepaintBoundary(
-                          child: Padding(
-                            padding: const EdgeInsets.only(bottom: 8),
-                            child: _VyroTrackRow(
-                              key: ValueKey('ytm_${track.path}'),
-                              track: track,
-                              isActive: isActive,
-                              isPlaying: isActive && state.isPlaying,
-                              isFavorite:
-                                  state.favoritePaths.contains(track.path),
-                              tokens: tokens,
-                              onTap: () => cubit.playTrack(
-                                track,
-                                queue: state.exploreTracks,
+                  : NotificationListener<ScrollNotification>(
+                      onNotification: (notification) {
+                        if (notification.metrics.pixels >=
+                            notification.metrics.maxScrollExtent - 300) {
+                          cubit.loadMoreOnlineMusic();
+                        }
+                        return false;
+                      },
+                      child: ListView.builder(
+                        padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+                        itemExtent: 70,
+                        itemCount: state.exploreTracks.length +
+                            ((state.isLoadingMoreOnline ||
+                                    state.exploreContinuationToken != null)
+                                ? 1
+                                : 0),
+                        itemBuilder: (context, index) {
+                          if (index >= state.exploreTracks.length) {
+                            if (state.isLoadingMoreOnline) {
+                              return Center(
+                                child: SizedBox(
+                                  width: 22,
+                                  height: 22,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: tokens.primary,
+                                  ),
+                                ),
+                              );
+                            }
+                            return Center(
+                              child: TextButton.icon(
+                                onPressed: cubit.loadMoreOnlineMusic,
+                                icon: Icon(
+                                  Icons.expand_more_rounded,
+                                  color: tokens.primary,
+                                ),
+                                label: Text(
+                                  'Cargar más resultados',
+                                  style: VyroTypography.label.copyWith(
+                                    color: tokens.primary,
+                                  ),
+                                ),
                               ),
-                              onFavoriteToggle: () =>
-                                  cubit.toggleFavorite(track.path),
-                              onDownloadTap: track.shareableUrl != null
-                                  ? () =>
-                                      _downloadTrackPermanently(context, track)
-                                  : null,
-                              onLongPress: () => _showTrackContextMenu(
-                                context,
-                                tokens,
-                                track,
+                            );
+                          }
+
+                          final track = state.exploreTracks[index];
+                          final isActive =
+                              state.currentTrack?.path == track.path;
+                          return RepaintBoundary(
+                            child: Padding(
+                              padding: const EdgeInsets.only(bottom: 7),
+                              child: _VyroTrackRow(
+                                key: ValueKey('ytm_${track.path}'),
+                                track: track,
+                                isActive: isActive,
+                                isPlaying: isActive && state.isPlaying,
+                                isFavorite:
+                                    state.favoritePaths.contains(track.path),
+                                tokens: tokens,
+                                onTap: () => cubit.playTrack(
+                                  track,
+                                  queue: state.exploreTracks,
+                                ),
+                                onFavoriteToggle: () =>
+                                    cubit.toggleFavorite(track.path),
+                                onDownloadTap: track.shareableUrl != null
+                                    ? () => _downloadTrackPermanently(
+                                          context,
+                                          track,
+                                        )
+                                    : null,
+                                onLongPress: () => _showTrackContextMenu(
+                                  context,
+                                  tokens,
+                                  track,
+                                ),
                               ),
                             ),
-                          ),
-                        );
-                      },
+                          );
+                        },
+                      ),
                     ),
         ),
       ],

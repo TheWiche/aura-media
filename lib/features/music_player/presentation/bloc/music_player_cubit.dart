@@ -93,6 +93,7 @@ class MusicPlayerCubit extends Cubit<MusicPlayerState> {
   final Map<String, Future<PlaybackStreamInfo>> _inflightStreamResolutions = {};
   bool _isSeeking = false;
   int _playGeneration = 0;
+  int _searchGeneration = 0;
 
   MusicPlayerCubit({
     VyroAudioPlayerService? playerService,
@@ -394,13 +395,21 @@ class MusicPlayerCubit extends Cubit<MusicPlayerState> {
   Future<void> searchOnlineMusic(
     String query, {
     String? categoryId,
+    YtMusicSearchFilter? filter,
   }) async {
     final trimmed = query.trim();
+    final activeFilter = filter ?? state.exploreFilter;
+    final gen = ++_searchGeneration;
+
     if (trimmed.isEmpty) {
       emit(
         state.copyWith(
           exploreQuery: '',
+          exploreTracks: const [],
+          exploreFilter: activeFilter,
+          clearExploreContinuation: true,
           isSearchingOnline: false,
+          isLoadingMoreOnline: false,
           clearError: true,
         ),
       );
@@ -410,20 +419,26 @@ class MusicPlayerCubit extends Cubit<MusicPlayerState> {
     emit(
       state.copyWith(
         exploreQuery: trimmed,
+        exploreFilter: activeFilter,
         activeCategoryId: categoryId ?? state.activeCategoryId,
+        clearExploreContinuation: true,
         isSearchingOnline: true,
+        isLoadingMoreOnline: false,
         clearError: true,
       ),
     );
 
     try {
-      final results = await _ytMusicService.searchSongs(trimmed);
+      final page = await _ytMusicService.searchCatalogPage(
+        trimmed,
+        filter: activeFilter,
+      );
       final cachedIds = (await _playerService.getCachedVideoIds()).toSet();
       _cachedVideoIdsSet
         ..clear()
         ..addAll(cachedIds);
-      if (isClosed) return;
-      final hydrated = results
+      if (isClosed || gen != _searchGeneration) return;
+      final hydrated = page.tracks
           .map(
             (t) => t.copyWith(
               isCachedOffline: cachedIds.contains(t.effectiveVideoId),
@@ -433,18 +448,76 @@ class MusicPlayerCubit extends Cubit<MusicPlayerState> {
       emit(
         state.copyWith(
           exploreTracks: hydrated,
+          exploreContinuationToken: page.continuationToken,
+          clearExploreContinuation: page.continuationToken == null,
           isSearchingOnline: false,
         ),
       );
       _warmTopExploreUrls(hydrated);
     } catch (e) {
-      if (isClosed) return;
+      if (isClosed || gen != _searchGeneration) return;
       emit(
         state.copyWith(
           isSearchingOnline: false,
           errorMessage: 'Error buscando en YT Music: $e',
         ),
       );
+    }
+  }
+
+  Future<void> setExploreFilter(YtMusicSearchFilter filter) async {
+    if (filter == state.exploreFilter) return;
+    emit(state.copyWith(exploreFilter: filter));
+    if (state.exploreQuery.trim().isNotEmpty) {
+      await searchOnlineMusic(state.exploreQuery, filter: filter);
+    }
+  }
+
+  Future<void> loadMoreOnlineMusic() async {
+    final token = state.exploreContinuationToken;
+    if (token == null ||
+        token.isEmpty ||
+        state.isSearchingOnline ||
+        state.isLoadingMoreOnline ||
+        state.exploreQuery.trim().isEmpty) {
+      return;
+    }
+
+    final gen = _searchGeneration;
+    emit(state.copyWith(isLoadingMoreOnline: true));
+
+    try {
+      final page = await _ytMusicService.searchCatalogPage(
+        state.exploreQuery,
+        filter: state.exploreFilter,
+        continuationToken: token,
+      );
+      if (isClosed || gen != _searchGeneration) return;
+
+      final existingKeys = state.exploreTracks
+          .map((t) => t.effectiveVideoId ?? t.path)
+          .toSet();
+      final additions = page.tracks
+          .where((t) => existingKeys.add(t.effectiveVideoId ?? t.path))
+          .map(
+            (t) => t.copyWith(
+              isCachedOffline:
+                  _cachedVideoIdsSet.contains(t.effectiveVideoId),
+            ),
+          )
+          .toList();
+
+      emit(
+        state.copyWith(
+          exploreTracks: [...state.exploreTracks, ...additions],
+          exploreContinuationToken: page.continuationToken,
+          clearExploreContinuation: page.continuationToken == null,
+          isLoadingMoreOnline: false,
+        ),
+      );
+    } catch (_) {
+      if (isClosed || gen != _searchGeneration) return;
+      emit(state.copyWith(isLoadingMoreOnline: false));
     }
   }
 

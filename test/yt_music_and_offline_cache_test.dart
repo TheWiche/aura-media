@@ -176,10 +176,34 @@ class _TestStreamAudioPlayerService implements VyroAudioPlayerService {
 
 class _FakeYtMusicService extends YtMusicService {
   List<VyroAudioTrack> searchResults = const [];
+  List<VyroAudioTrack> page2Results = const [];
+  List<VyroAudioTrack> videoResults = const [];
+  String? nextContinuation;
   List<VyroAudioTrack> upNextResults = const [];
 
   @override
-  Future<List<VyroAudioTrack>> searchSongs(String query, {int limit = 30}) async =>
+  Future<YtMusicSearchPage> searchCatalogPage(
+    String query, {
+    YtMusicSearchFilter filter = YtMusicSearchFilter.all,
+    String? continuationToken,
+  }) async {
+    if (continuationToken != null && continuationToken.isNotEmpty) {
+      return YtMusicSearchPage(tracks: page2Results, continuationToken: null);
+    }
+    if (filter == YtMusicSearchFilter.videos && videoResults.isNotEmpty) {
+      return YtMusicSearchPage(
+        tracks: videoResults,
+        continuationToken: nextContinuation,
+      );
+    }
+    return YtMusicSearchPage(
+      tracks: searchResults,
+      continuationToken: nextContinuation,
+    );
+  }
+
+  @override
+  Future<List<VyroAudioTrack>> searchSongs(String query, {int limit = 40}) async =>
       searchResults;
 
   @override
@@ -478,6 +502,115 @@ void main() {
       await tester.tap(find.text('Cola (1)'));
       await tester.pumpAndSettle();
       expect(find.text('Cola · A continuación (1)'), findsOneWidget);
+
+      await cubit.close();
+    });
+
+    test(
+        'parseSearchPageResponse extracts continuationToken and MusicPlayerCubit loads more + switches filters',
+        () async {
+      final pageJson = <String, dynamic>{
+        'contents': {
+          'tabbedSearchResultsRenderer': {
+            'tabs': [
+              {
+                'tabRenderer': {
+                  'content': {
+                    'sectionListRenderer': {
+                      'contents': [
+                        {
+                          'musicShelfRenderer': {
+                            'contents': [
+                              {
+                                'musicResponsiveListItemRenderer': {
+                                  'playlistItemData': {'videoId': 'beele_1'},
+                                  'flexColumns': [
+                                    {
+                                      'musicResponsiveListItemFlexColumnRenderer': {
+                                        'text': {
+                                          'runs': [
+                                            {'text': 'Loco'}
+                                          ]
+                                        }
+                                      }
+                                    },
+                                    {
+                                      'musicResponsiveListItemFlexColumnRenderer': {
+                                        'text': {
+                                          'runs': [
+                                            {'text': 'Beéle'},
+                                            {'text': ' • '},
+                                            {'text': '3:12'},
+                                          ]
+                                        }
+                                      }
+                                    },
+                                  ],
+                                }
+                              }
+                            ],
+                            'continuations': [
+                              {
+                                'nextContinuationData': {
+                                  'continuation': 'TOK_PAGE_2'
+                                }
+                              }
+                            ],
+                          }
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        }
+      };
+
+      final parsed = YtMusicService.parseSearchPageResponse(pageJson);
+      expect(parsed.tracks.length, 1);
+      expect(parsed.continuationToken, 'TOK_PAGE_2');
+
+      final fakeService = _TestStreamAudioPlayerService();
+      final fakeYt = _FakeYtMusicService()
+        ..searchResults = parsed.tracks
+        ..nextContinuation = 'TOK_PAGE_2'
+        ..page2Results = const [
+          VyroAudioTrack(
+            path: 'ytm://beele_2',
+            videoId: 'beele_2',
+            title: 'Santorini',
+            artist: 'Beéle',
+            isOnlineTrack: true,
+          ),
+        ]
+        ..videoResults = const [
+          VyroAudioTrack(
+            path: 'ytm://beele_vid_1',
+            videoId: 'beele_vid_1',
+            title: 'Morena (Video Oficial)',
+            artist: 'Beéle',
+            isOnlineTrack: true,
+          ),
+        ];
+
+      final cubit = MusicPlayerCubit(
+        playerService: fakeService,
+        ytMusicService: fakeYt,
+      );
+
+      await cubit.searchOnlineMusic('beele');
+      expect(cubit.state.exploreTracks.length, 1);
+      expect(cubit.state.exploreContinuationToken, 'TOK_PAGE_2');
+
+      await cubit.loadMoreOnlineMusic();
+      expect(cubit.state.exploreTracks.length, 2);
+      expect(cubit.state.exploreContinuationToken, isNull);
+
+      await cubit.setExploreFilter(YtMusicSearchFilter.videos);
+      expect(cubit.state.exploreFilter, YtMusicSearchFilter.videos);
+      expect(cubit.state.exploreTracks.first.title, 'Morena (Video Oficial)');
 
       await cubit.close();
     });
