@@ -94,6 +94,9 @@ class MusicPlayerCubit extends Cubit<MusicPlayerState> {
   bool _isSeeking = false;
   int _playGeneration = 0;
   int _searchGeneration = 0;
+  int _exploreWarmupGeneration = 0;
+  int? _pendingPostReadyGeneration;
+  String? _pendingUpNextSeedVideoId;
 
   MusicPlayerCubit({
     VyroAudioPlayerService? playerService,
@@ -203,6 +206,12 @@ class MusicPlayerCubit extends Cubit<MusicPlayerState> {
             : activeTrack.duration,
       ),
     );
+
+    if (!event.isBuffering &&
+        event.isPlaying &&
+        _pendingPostReadyGeneration == _playGeneration) {
+      _onPlaybackReadyConfirmed(_playGeneration);
+    }
   }
 
   Future<void> _handleTrackCompleted() async {
@@ -547,14 +556,11 @@ class MusicPlayerCubit extends Cubit<MusicPlayerState> {
         clearError: true,
       ),
     );
+    _pendingUpNextSeedVideoId =
+        (track.isStreamTrack && workingQueue.length <= 2)
+            ? track.effectiveVideoId
+            : null;
     await _startTrackAt(idx);
-
-    if (track.isStreamTrack && workingQueue.length <= 2) {
-      final vid = track.effectiveVideoId;
-      if (vid != null && vid.isNotEmpty) {
-        unawaited(_appendUpNextRadio(vid));
-      }
-    }
   }
 
   Future<void> _appendUpNextRadio(String seedVideoId) async {
@@ -670,10 +676,12 @@ class MusicPlayerCubit extends Cubit<MusicPlayerState> {
 
   void _warmTopExploreUrls(
     List<VyroAudioTrack> tracks, {
-    int urlLimit = 5,
-    int bytePrefetchLimit = 2,
+    int urlLimit = 3,
+    int bytePrefetchLimit = 0,
   }) {
-    if (isClosed || tracks.isEmpty) return;
+    if (isClosed || tracks.isEmpty || _pendingPostReadyGeneration != null) {
+      return;
+    }
     final candidates = tracks
         .where(
           (t) =>
@@ -686,20 +694,30 @@ class MusicPlayerCubit extends Cubit<MusicPlayerState> {
         .toList();
     if (candidates.isEmpty) return;
 
-    unawaited(_runExploreWarmup(candidates, bytePrefetchLimit));
+    final gen = ++_exploreWarmupGeneration;
+    unawaited(_runExploreWarmup(candidates, bytePrefetchLimit, gen));
   }
 
   Future<void> _runExploreWarmup(
     List<VyroAudioTrack> candidates,
     int bytePrefetchLimit,
+    int warmupGen,
   ) async {
     for (int i = 0; i < candidates.length; i++) {
-      if (isClosed) return;
+      if (isClosed ||
+          warmupGen != _exploreWarmupGeneration ||
+          _pendingPostReadyGeneration != null) {
+        return;
+      }
       final vid = candidates[i].effectiveVideoId;
       if (vid == null || vid.isEmpty) continue;
       try {
         final info = await _resolveStreamInfo(vid);
-        if (isClosed) return;
+        if (isClosed ||
+            warmupGen != _exploreWarmupGeneration ||
+            _pendingPostReadyGeneration != null) {
+          return;
+        }
         if (i < bytePrefetchLimit) {
           unawaited(
             _playerService.prefetchStream(
@@ -720,7 +738,8 @@ class MusicPlayerCubit extends Cubit<MusicPlayerState> {
   }
 
   void warmVisibleExploreTracks(List<VyroAudioTrack> visibleTracks) {
-    _warmTopExploreUrls(visibleTracks, urlLimit: 3, bytePrefetchLimit: 1);
+    if (_pendingPostReadyGeneration != null) return;
+    _warmTopExploreUrls(visibleTracks, urlLimit: 3, bytePrefetchLimit: 0);
   }
 
   List<VyroAudioTrack> _upcomingQueueTargets(int currentIndex, {int count = 2}) {
@@ -759,7 +778,7 @@ class MusicPlayerCubit extends Cubit<MusicPlayerState> {
     final targets = _upcomingQueueTargets(currentIndex, count: 2);
     if (targets.isEmpty) return;
 
-    _nextPrefetchTimer = Timer(const Duration(milliseconds: 650), () {
+    _nextPrefetchTimer = Timer(const Duration(milliseconds: 250), () {
       if (isClosed) return;
       unawaited(_prefetchTargetsSequentially(targets));
     });
@@ -796,7 +815,9 @@ class MusicPlayerCubit extends Cubit<MusicPlayerState> {
     if (index < 0 || index >= state.queue.length) return;
     final track = state.queue[index];
     final generation = ++_playGeneration;
+    _exploreWarmupGeneration++;
     _nextPrefetchTimer?.cancel();
+    _pendingPostReadyGeneration = generation;
 
     try {
       final vid = track.effectiveVideoId;
@@ -863,14 +884,6 @@ class MusicPlayerCubit extends Cubit<MusicPlayerState> {
         }
 
         _cachedVideoIdsSet.add(vid);
-        unawaited(
-          SettingsService.instance.saveCachedYtMusicTrack(
-            vid,
-            track.toJsonMap(),
-          ),
-        );
-        _scheduleCacheStatsRefresh();
-        _scheduleNextTrackPrefetch(index);
       } else {
         nativeState = await _playerService.playFile(
           track.path,
@@ -896,9 +909,15 @@ class MusicPlayerCubit extends Cubit<MusicPlayerState> {
         ),
       );
 
-      unawaited(_recordPlaybackMetadata(track, generation));
+      if (!nativeState.isBuffering && nativeState.isPlaying) {
+        _onPlaybackReadyConfirmed(generation);
+      }
     } catch (e) {
       if (isClosed || generation != _playGeneration) return;
+      if (_pendingPostReadyGeneration == generation) {
+        _pendingPostReadyGeneration = null;
+      }
+      _pendingUpNextSeedVideoId = null;
       emit(
         state.copyWith(
           isPlaying: false,
@@ -907,6 +926,42 @@ class MusicPlayerCubit extends Cubit<MusicPlayerState> {
         ),
       );
     }
+  }
+
+  void _onPlaybackReadyConfirmed(int generation) {
+    if (isClosed ||
+        generation != _playGeneration ||
+        _pendingPostReadyGeneration != generation) {
+      return;
+    }
+    _pendingPostReadyGeneration = null;
+
+    final idx = state.currentIndex;
+    final track = state.currentTrack;
+    if (track == null || idx < 0) return;
+
+    if (track.isStreamTrack) {
+      final vid = track.effectiveVideoId;
+      if (vid != null && vid.isNotEmpty) {
+        unawaited(
+          SettingsService.instance.saveCachedYtMusicTrack(
+            vid,
+            track.toJsonMap(),
+          ),
+        );
+      }
+      _scheduleCacheStatsRefresh();
+
+      final seedVid = _pendingUpNextSeedVideoId;
+      _pendingUpNextSeedVideoId = null;
+      if (seedVid != null && seedVid == vid && state.queue.length <= 2) {
+        unawaited(_appendUpNextRadio(seedVid));
+      }
+
+      _scheduleNextTrackPrefetch(idx);
+    }
+
+    unawaited(_recordPlaybackMetadata(track, generation));
   }
 
   Future<void> _recordPlaybackMetadata(

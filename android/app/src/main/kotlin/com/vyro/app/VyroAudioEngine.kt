@@ -68,6 +68,13 @@ object VyroAudioEngine {
     private val activePrefetchIds = ConcurrentHashMap.newKeySet<String>()
     @Volatile
     private var activePlaybackVideoId: String? = null
+    @Volatile
+    private var prefetchGeneration: Int = 0
+    @Volatile
+    private var isPrimaryPlaybackBuffering: Boolean = false
+    private var pendingRemoteArtworkPath: String? = null
+    private var pendingRemoteArtworkUrl: String? = null
+    private var pendingRemoteArtworkFile: File? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private val lock = Any()
 
@@ -566,9 +573,13 @@ object VyroAudioEngine {
                     }
                     Player.STATE_READY -> {
                         var shouldAttachSession = 0
+                        var artPathToFetch: String? = null
+                        var artUrlToFetch: String? = null
+                        var artFileToFetch: File? = null
                         synchronized(lock) {
                             isBuffering = false
                             isPrepared = true
+                            isPrimaryPlaybackBuffering = false
                             val sid = player.audioSessionId
                             if (sid > 0 && sid != activeSessionId) {
                                 activeSessionId = sid
@@ -578,6 +589,20 @@ object VyroAudioEngine {
                                 attachEffectsToSessionLocked(ctx, shouldAttachSession)
                             }
                             applyPlaybackSpeedLocked()
+                            if (pendingRemoteArtworkPath == currentPath &&
+                                !pendingRemoteArtworkUrl.isNullOrBlank() &&
+                                pendingRemoteArtworkFile != null
+                            ) {
+                                artPathToFetch = pendingRemoteArtworkPath
+                                artUrlToFetch = pendingRemoteArtworkUrl
+                                artFileToFetch = pendingRemoteArtworkFile
+                                pendingRemoteArtworkPath = null
+                                pendingRemoteArtworkUrl = null
+                                pendingRemoteArtworkFile = null
+                            }
+                        }
+                        if (artPathToFetch != null && artUrlToFetch != null && artFileToFetch != null) {
+                            cacheRemoteArtwork(ctx, artPathToFetch!!, artUrlToFetch!!, artFileToFetch!!)
                         }
                         syncNotificationLocked(ctx)
                         emitState(completed = false)
@@ -693,6 +718,11 @@ object VyroAudioEngine {
         mainHandler.removeCallbacks(progressRunnable)
         requestAudioFocus(context)
         activePlaybackVideoId = null
+        prefetchGeneration++
+        isPrimaryPlaybackBuffering = false
+        pendingRemoteArtworkPath = null
+        pendingRemoteArtworkUrl = null
+        pendingRemoteArtworkFile = null
 
         synchronized(lock) {
             val player = acquireOrReusePlayerLocked(context)
@@ -781,6 +811,8 @@ object VyroAudioEngine {
         mainHandler.removeCallbacks(progressRunnable)
         requestAudioFocus(context)
         activePlaybackVideoId = videoId
+        prefetchGeneration++
+        isPrimaryPlaybackBuffering = !hasAnyCached
 
         val streamPathKey = "ytm://$videoId"
         val cachedArtFile = File(context.cacheDir, "thumb_ytm_${md5(videoId)}.jpg")
@@ -829,9 +861,23 @@ object VyroAudioEngine {
             }
         }
 
-        // Cache thumbnail locally for notification MediaSession artwork
+        // Defer remote artwork fetch while first audio chunks buffer, so 100% bandwidth serves playback
         if (!thumbnailUrl.isNullOrBlank() && (!cachedArtFile.exists() || cachedArtFile.length() == 0L)) {
-            cacheRemoteArtwork(context, streamPathKey, thumbnailUrl, cachedArtFile)
+            if (hasAnyCached) {
+                cacheRemoteArtwork(context, streamPathKey, thumbnailUrl, cachedArtFile)
+            } else {
+                synchronized(lock) {
+                    pendingRemoteArtworkPath = streamPathKey
+                    pendingRemoteArtworkUrl = thumbnailUrl
+                    pendingRemoteArtworkFile = cachedArtFile
+                }
+            }
+        } else {
+            synchronized(lock) {
+                pendingRemoteArtworkPath = null
+                pendingRemoteArtworkUrl = null
+                pendingRemoteArtworkFile = null
+            }
         }
 
         syncNotificationLocked(context)
@@ -847,8 +893,9 @@ object VyroAudioEngine {
         userAgent: String?,
         maxBytes: Long,
     ) {
-        if (videoId == activePlaybackVideoId) return
+        if (videoId == activePlaybackVideoId || isPrimaryPlaybackBuffering) return
         if (!activePrefetchIds.add(videoId)) return
+        val myGeneration = prefetchGeneration
 
         prefetchExecutor.execute {
             try {
@@ -856,7 +903,12 @@ object VyroAudioEngine {
                     Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
                 } catch (_: Exception) {}
 
-                if (videoId == activePlaybackVideoId) return@execute
+                if (myGeneration != prefetchGeneration ||
+                    isPrimaryPlaybackBuffering ||
+                    videoId == activePlaybackVideoId
+                ) {
+                    return@execute
+                }
                 val cache = getOrCreateCache(context)
                 val cacheKey = "$STREAM_CACHE_PREFIX$videoId"
                 val alreadyCached = try {
@@ -877,7 +929,11 @@ object VyroAudioEngine {
                     dataSource.open(spec)
                     val buf = ByteArray(16 * 1024)
                     var totalRead = 0L
-                    while (totalRead < maxBytes && videoId != activePlaybackVideoId) {
+                    while (totalRead < maxBytes &&
+                        myGeneration == prefetchGeneration &&
+                        !isPrimaryPlaybackBuffering &&
+                        videoId != activePlaybackVideoId
+                    ) {
                         val toRead = minOf(buf.size.toLong(), maxBytes - totalRead).toInt()
                         val n = dataSource.read(buf, 0, toRead)
                         if (n == C.RESULT_END_OF_INPUT) break

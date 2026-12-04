@@ -25,7 +25,19 @@ class _TestStreamAudioPlayerService implements VyroAudioPlayerService {
   List<VyroAudioTrack> localTracks = const [];
   final Set<String> cachedVideoIds = {};
   final List<String> prefetchedVideoIds = [];
+  bool emitBufferingInitially = false;
   int playStreamCalls = 0;
+
+  void emitReadyState(String videoId, {int durationMs = 210000}) {
+    _stateCtrl.add(
+      NativePlayerStateEvent(
+        path: 'ytm://$videoId',
+        isPlaying: true,
+        isBuffering: false,
+        duration: Duration(milliseconds: durationMs),
+      ),
+    );
+  }
   String? lastStreamVideoId;
   String? lastStreamUrl;
   int configuredLimitMb = 500;
@@ -78,7 +90,8 @@ class _TestStreamAudioPlayerService implements VyroAudioPlayerService {
     }
     final ev = NativePlayerStateEvent(
       path: 'ytm://$videoId',
-      isPlaying: true,
+      isPlaying: !emitBufferingInitially,
+      isBuffering: emitBufferingInitially,
       duration: Duration(milliseconds: durationMs > 0 ? durationMs : 210000),
     );
     _stateCtrl.add(ev);
@@ -671,6 +684,63 @@ void main() {
       expect(resolvedIds, containsAllInOrder(['q_1', 'q_2', 'q_3']));
       expect(resolvedIds.contains('q_4'), isFalse);
       expect(fakeService.prefetchedVideoIds, ['q_2', 'q_3']);
+
+      await cubit.close();
+    });
+
+    test(
+        'First-song focus defers queue prefetching and secondary tasks while active stream is buffering',
+        () async {
+      final fakeService = _TestStreamAudioPlayerService()
+        ..emitBufferingInitially = true;
+      final qTracks = const [
+        VyroAudioTrack(
+          path: 'ytm://focus_1',
+          videoId: 'focus_1',
+          title: 'First Song',
+          isOnlineTrack: true,
+        ),
+        VyroAudioTrack(
+          path: 'ytm://focus_2',
+          videoId: 'focus_2',
+          title: 'Second Song',
+          isOnlineTrack: true,
+        ),
+        VyroAudioTrack(
+          path: 'ytm://focus_3',
+          videoId: 'focus_3',
+          title: 'Third Song',
+          isOnlineTrack: true,
+        ),
+      ];
+
+      final resolvedIds = <String>[];
+      final cubit = MusicPlayerCubit(
+        playerService: fakeService,
+        streamResolver: (vid, _) async {
+          resolvedIds.add(vid);
+          return PlaybackStreamInfo(
+            videoId: vid,
+            streamUrl: 'https://cdn.example.com/$vid.m4a',
+            userAgent: 'TestUA',
+          );
+        },
+      );
+
+      await cubit.playTrack(qTracks.first, queue: qTracks);
+      expect(cubit.state.isBuffering, isTrue);
+
+      // Even after 400ms while still buffering, secondary queue prefetches stay deferred
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      expect(resolvedIds, ['focus_1']);
+      expect(fakeService.prefetchedVideoIds, isEmpty);
+
+      // Once ExoPlayer reaches STATE_READY & plays, prefetching triggers automatically
+      fakeService.emitReadyState('focus_1');
+      await Future<void>.delayed(const Duration(milliseconds: 350));
+      expect(cubit.state.isBuffering, isFalse);
+      expect(resolvedIds, containsAllInOrder(['focus_1', 'focus_2', 'focus_3']));
+      expect(fakeService.prefetchedVideoIds, ['focus_2', 'focus_3']);
 
       await cubit.close();
     });
