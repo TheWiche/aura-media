@@ -40,12 +40,19 @@ class VyroMiniPlayer extends StatelessWidget {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                LinearProgressIndicator(
-                  value: state.progress,
-                  minHeight: 2.5,
-                  backgroundColor: tokens.progressTrack,
-                  valueColor: AlwaysStoppedAnimation<Color>(tokens.primary),
-                ),
+                if (state.isBuffering)
+                  LinearProgressIndicator(
+                    minHeight: 2.5,
+                    backgroundColor: tokens.progressTrack,
+                    valueColor: AlwaysStoppedAnimation<Color>(tokens.primary),
+                  )
+                else
+                  LinearProgressIndicator(
+                    value: state.progress,
+                    minHeight: 2.5,
+                    backgroundColor: tokens.progressTrack,
+                    valueColor: AlwaysStoppedAnimation<Color>(tokens.primary),
+                  ),
                 Padding(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 12,
@@ -60,17 +67,33 @@ class VyroMiniPlayer extends StatelessWidget {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            Text(
-                              track.title,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: VyroTypography.label.copyWith(
-                                color: tokens.textPrimary,
-                              ),
+                            Row(
+                              children: [
+                                Flexible(
+                                  child: Text(
+                                    track.title,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: VyroTypography.label.copyWith(
+                                      color: tokens.textPrimary,
+                                    ),
+                                  ),
+                                ),
+                                if (track.isCachedOffline) ...[
+                                  const SizedBox(width: 6),
+                                  Icon(
+                                    Icons.offline_pin_rounded,
+                                    size: 13,
+                                    color: tokens.primary,
+                                  ),
+                                ],
+                              ],
                             ),
                             const SizedBox(height: 1),
                             Text(
-                              track.displayArtist,
+                              state.isBuffering
+                                  ? '${track.displayArtist} · Cargando...'
+                                  : track.displayArtist,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: VyroTypography.bodySmall.copyWith(

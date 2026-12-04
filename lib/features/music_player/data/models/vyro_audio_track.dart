@@ -16,6 +16,9 @@ class VyroAudioTrack extends Equatable {
   final int modifiedMs;
   final String? artworkPath;
   final String? thumbnailUrl;
+  final String? videoId;
+  final bool isOnlineTrack;
+  final bool isCachedOffline;
 
   const VyroAudioTrack({
     required this.path,
@@ -27,7 +30,26 @@ class VyroAudioTrack extends Equatable {
     this.modifiedMs = 0,
     this.artworkPath,
     this.thumbnailUrl,
+    this.videoId,
+    this.isOnlineTrack = false,
+    this.isCachedOffline = false,
   });
+
+  bool get isStreamTrack => isOnlineTrack || path.startsWith('ytm://');
+
+  String? get effectiveVideoId {
+    if (videoId != null && videoId!.isNotEmpty) return videoId;
+    if (path.startsWith('ytm://') && path.length > 6) {
+      return path.substring(6);
+    }
+    return null;
+  }
+
+  String? get shareableUrl {
+    final vid = effectiveVideoId;
+    if (vid == null || vid.isEmpty) return null;
+    return 'https://music.youtube.com/watch?v=$vid';
+  }
 
   String get displayArtist =>
       (artist != null && artist!.trim().isNotEmpty)
@@ -37,6 +59,7 @@ class VyroAudioTrack extends Equatable {
   Duration get duration => Duration(milliseconds: durationMs < 0 ? 0 : durationMs);
 
   VyroAudioTrack copyWith({
+    String? path,
     String? title,
     String? artist,
     String? album,
@@ -45,9 +68,12 @@ class VyroAudioTrack extends Equatable {
     int? modifiedMs,
     String? artworkPath,
     String? thumbnailUrl,
+    String? videoId,
+    bool? isOnlineTrack,
+    bool? isCachedOffline,
   }) {
     return VyroAudioTrack(
-      path: path,
+      path: path ?? this.path,
       title: title ?? this.title,
       artist: artist ?? this.artist,
       album: album ?? this.album,
@@ -56,6 +82,46 @@ class VyroAudioTrack extends Equatable {
       modifiedMs: modifiedMs ?? this.modifiedMs,
       artworkPath: artworkPath ?? this.artworkPath,
       thumbnailUrl: thumbnailUrl ?? this.thumbnailUrl,
+      videoId: videoId ?? this.videoId,
+      isOnlineTrack: isOnlineTrack ?? this.isOnlineTrack,
+      isCachedOffline: isCachedOffline ?? this.isCachedOffline,
+    );
+  }
+
+  Map<String, dynamic> toJsonMap() => {
+        'path': path,
+        'title': title,
+        'artist': artist,
+        'album': album,
+        'durationMs': durationMs,
+        'sizeBytes': sizeBytes,
+        'modifiedMs': modifiedMs,
+        'artworkPath': artworkPath,
+        'thumbnailUrl': thumbnailUrl,
+        'videoId': effectiveVideoId,
+        'isOnlineTrack': isOnlineTrack,
+        'isCachedOffline': isCachedOffline,
+      };
+
+  factory VyroAudioTrack.fromJsonMap(Map<String, dynamic> map) {
+    final vid = (map['videoId'] as String?)?.trim();
+    final rawPath = (map['path'] as String? ?? '').trim();
+    final path = rawPath.isNotEmpty
+        ? rawPath
+        : (vid != null && vid.isNotEmpty ? 'ytm://$vid' : '');
+    return VyroAudioTrack(
+      path: path,
+      title: (map['title'] as String? ?? '').trim(),
+      artist: (map['artist'] as String?)?.trim(),
+      album: (map['album'] as String?)?.trim(),
+      durationMs: (map['durationMs'] as num?)?.toInt() ?? 0,
+      sizeBytes: (map['sizeBytes'] as num?)?.toInt() ?? 0,
+      modifiedMs: (map['modifiedMs'] as num?)?.toInt() ?? 0,
+      artworkPath: (map['artworkPath'] as String?)?.trim(),
+      thumbnailUrl: (map['thumbnailUrl'] as String?)?.trim(),
+      videoId: vid,
+      isOnlineTrack: map['isOnlineTrack'] as bool? ?? path.startsWith('ytm://'),
+      isCachedOffline: map['isCachedOffline'] as bool? ?? false,
     );
   }
 
@@ -90,5 +156,8 @@ class VyroAudioTrack extends Equatable {
         modifiedMs,
         artworkPath,
         thumbnailUrl,
+        videoId,
+        isOnlineTrack,
+        isCachedOffline,
       ];
 }

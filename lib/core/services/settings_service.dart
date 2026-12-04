@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../constants/app_constants.dart';
@@ -54,6 +55,29 @@ extension VideoFormatPreferenceExtension on VideoFormatPreference {
 enum DuplicateFilePolicy {
   rename,
   overwrite,
+}
+
+enum StreamingAudioQuality {
+  auto,
+  high,
+  medium,
+  low,
+}
+
+extension StreamingAudioQualityExtension on StreamingAudioQuality {
+  String get label => switch (this) {
+        StreamingAudioQuality.auto => 'Automática',
+        StreamingAudioQuality.high => 'Alta (máximo bitrate)',
+        StreamingAudioQuality.medium => 'Equilibrada (ahorro moderado)',
+        StreamingAudioQuality.low => 'Ahorro de datos (bajo bitrate)',
+      };
+
+  String get shortLabel => switch (this) {
+        StreamingAudioQuality.auto => 'Auto',
+        StreamingAudioQuality.high => 'Alta',
+        StreamingAudioQuality.medium => 'Media',
+        StreamingAudioQuality.low => 'Baja',
+      };
 }
 
 enum ShazamApiProvider {
@@ -667,6 +691,100 @@ class SettingsService {
   Future<void> setPlaybackSpeed(double speed) async {
     await initialize();
     await _prefs!.setDouble(AppConstants.prefPlaybackSpeed, speed.clamp(0.5, 2.0));
+    _notifyChanged();
+  }
+
+  // ─── YT Music Streaming & Offline Cache ────────────────────────────────────
+
+  int getMusicCacheLimitMb() =>
+      (_pOrNull?.getInt(AppConstants.prefMusicCacheLimitMb) ?? 500)
+          .clamp(100, 4096);
+
+  Future<void> setMusicCacheLimitMb(int limitMb) async {
+    await initialize();
+    await _prefs!.setInt(
+      AppConstants.prefMusicCacheLimitMb,
+      limitMb.clamp(100, 4096),
+    );
+    _notifyChanged();
+  }
+
+  StreamingAudioQuality getStreamingQuality() {
+    final raw = _pOrNull?.getString(AppConstants.prefStreamingQuality);
+    return StreamingAudioQuality.values.firstWhere(
+      (e) => e.name == raw,
+      orElse: () => StreamingAudioQuality.auto,
+    );
+  }
+
+  Future<void> setStreamingQuality(StreamingAudioQuality quality) async {
+    await initialize();
+    await _prefs!.setString(AppConstants.prefStreamingQuality, quality.name);
+    _notifyChanged();
+  }
+
+  Map<String, Map<String, dynamic>> getCachedYtMusicTracks() {
+    final raw = _pOrNull?.getString(AppConstants.prefCachedYtMusicTracks);
+    if (raw == null || raw.isEmpty) return const {};
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return const {};
+      final result = <String, Map<String, dynamic>>{};
+      for (final entry in decoded.entries) {
+        if (entry.key is String && entry.value is Map) {
+          result[entry.key as String] =
+              Map<String, dynamic>.from(entry.value as Map);
+        }
+      }
+      return result;
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  Future<void> saveCachedYtMusicTrack(
+    String videoId,
+    Map<String, dynamic> trackJson,
+  ) async {
+    if (videoId.trim().isEmpty) return;
+    await initialize();
+    final current = Map<String, Map<String, dynamic>>.from(
+      getCachedYtMusicTracks(),
+    );
+    current[videoId] = {
+      ...trackJson,
+      'videoId': videoId,
+      'isOnlineTrack': true,
+      'isCachedOffline': true,
+      if ((trackJson['modifiedMs'] as num? ?? 0) <= 0)
+        'modifiedMs': DateTime.now().millisecondsSinceEpoch,
+    };
+    await _prefs!.setString(
+      AppConstants.prefCachedYtMusicTracks,
+      jsonEncode(current),
+    );
+    _notifyChanged();
+  }
+
+  Future<void> pruneCachedYtMusicTracks(Set<String> activeCachedVideoIds) async {
+    await initialize();
+    final current = Map<String, Map<String, dynamic>>.from(
+      getCachedYtMusicTracks(),
+    );
+    final before = current.length;
+    current.removeWhere((key, _) => !activeCachedVideoIds.contains(key));
+    if (current.length != before) {
+      await _prefs!.setString(
+        AppConstants.prefCachedYtMusicTracks,
+        jsonEncode(current),
+      );
+      _notifyChanged();
+    }
+  }
+
+  Future<void> clearCachedYtMusicTracks() async {
+    await initialize();
+    await _prefs!.remove(AppConstants.prefCachedYtMusicTracks);
     _notifyChanged();
   }
 }

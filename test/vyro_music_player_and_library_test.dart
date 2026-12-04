@@ -21,6 +21,8 @@ class _FakeAudioPlayerService implements VyroAudioPlayerService {
       StreamController<NativePlayerStateEvent>.broadcast();
   final StreamController<String> _remoteCtrl =
       StreamController<String>.broadcast();
+  final StreamController<String> _errCtrl =
+      StreamController<String>.broadcast();
 
   String? lastPlayedPath;
   String? lastPlayedTitle;
@@ -28,6 +30,9 @@ class _FakeAudioPlayerService implements VyroAudioPlayerService {
   bool resumed = false;
   Duration? lastSeek;
   List<VyroAudioTrack> scannedTracks = const [];
+  List<String> cachedVideoIds = const [];
+  int cacheLimitMb = 500;
+  int cacheSizeBytes = 0;
 
   bool eqEnabled = false;
   List<int> eqBands = [0, 0, 0, 0, 0];
@@ -43,6 +48,9 @@ class _FakeAudioPlayerService implements VyroAudioPlayerService {
 
   @override
   Stream<String> get remoteCommandStream => _remoteCtrl.stream;
+
+  @override
+  Stream<String> get errorStream => _errCtrl.stream;
 
   @override
   Future<NativePlayerStateEvent> playFile(
@@ -65,6 +73,54 @@ class _FakeAudioPlayerService implements VyroAudioPlayerService {
     );
     _ctrl.add(ev);
     return ev;
+  }
+
+  @override
+  Future<NativePlayerStateEvent> playStream({
+    required String videoId,
+    String? streamUrl,
+    String? userAgent,
+    String? title,
+    String? artist,
+    String? album,
+    String? thumbnailUrl,
+    int durationMs = 0,
+  }) async {
+    final vPath = 'ytm://$videoId';
+    lastPlayedPath = vPath;
+    lastPlayedTitle = title;
+    final ev = NativePlayerStateEvent(
+      path: vPath,
+      isPlaying: true,
+      isBuffering: false,
+      position: Duration.zero,
+      duration: durationMs > 0
+          ? Duration(milliseconds: durationMs)
+          : const Duration(minutes: 3, seconds: 20),
+    );
+    _ctrl.add(ev);
+    return ev;
+  }
+
+  @override
+  Future<List<String>> getCachedVideoIds() async => cachedVideoIds;
+
+  @override
+  Future<MusicCacheStats> getMusicCacheStats() async => MusicCacheStats(
+        sizeBytes: cacheSizeBytes,
+        limitMb: cacheLimitMb,
+        count: cachedVideoIds.length,
+      );
+
+  @override
+  Future<void> setMusicCacheLimitMb(int limitMb) async {
+    cacheLimitMb = limitMb;
+  }
+
+  @override
+  Future<void> clearMusicCache() async {
+    cachedVideoIds = const [];
+    cacheSizeBytes = 0;
   }
 
   @override
@@ -171,6 +227,7 @@ class _FakeAudioPlayerService implements VyroAudioPlayerService {
   void dispose() {
     _ctrl.close();
     _remoteCtrl.close();
+    _errCtrl.close();
   }
 }
 
@@ -326,12 +383,17 @@ void main() {
 
       // Header & unclipped pills
       expect(find.text('Música'), findsOneWidget);
-      expect(find.text('Reproductor'), findsOneWidget);
-      expect(find.text('Canciones (1)'), findsOneWidget);
+      expect(find.text('Explorar'), findsOneWidget);
+      expect(find.text('Sin conexión (1)'), findsOneWidget);
       expect(find.text('Favoritos'), findsOneWidget);
       expect(find.text('Recientes'), findsOneWidget);
 
-      // Player artwork, metadata & secondary option controls
+      // Open standalone VyroNowPlayingScreen via header Reproductor chip
+      expect(find.text('Reproductor'), findsOneWidget);
+      await tester.tap(find.text('Reproductor'));
+      await tester.pumpAndSettle();
+
+      // Player artwork, metadata & secondary option controls inside standalone player
       expect(find.text('Lost in Dreams'), findsOneWidget);
       expect(find.text('The Mindight'), findsOneWidget);
       expect(find.text('EQ'), findsOneWidget);
@@ -464,11 +526,11 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('Canciones (500)'));
+      await tester.tap(find.text('Sin conexión (500)'));
       await tester.pumpAndSettle();
       expect(find.text('Track 0'), findsOneWidget);
 
-      await tester.fling(find.byType(ListView).first, const Offset(0, -1800), 3000);
+      await tester.fling(find.byType(ListView).last, const Offset(0, -1800), 3000);
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
     });

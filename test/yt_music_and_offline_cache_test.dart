@@ -1,0 +1,477 @@
+import 'dart:async';
+import 'package:flutter/material.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:vyro/core/services/settings_service.dart';
+import 'package:vyro/core/theme/vyro_theme.dart';
+import 'package:vyro/features/downloader/data/datasources/youtube_extractor.dart';
+import 'package:vyro/features/downloader/domain/queue/download_queue_manager.dart';
+import 'package:vyro/features/downloader/presentation/bloc/download_bloc.dart';
+import 'package:vyro/features/music_player/data/datasources/vyro_audio_player_service.dart';
+import 'package:vyro/features/music_player/data/datasources/yt_music_service.dart';
+import 'package:vyro/features/music_player/data/models/vyro_audio_track.dart';
+import 'package:vyro/features/music_player/presentation/bloc/music_player_cubit.dart';
+import 'package:vyro/features/music_player/presentation/screens/vyro_now_playing_screen.dart';
+
+class _TestStreamAudioPlayerService implements VyroAudioPlayerService {
+  final StreamController<NativePlayerStateEvent> _stateCtrl =
+      StreamController<NativePlayerStateEvent>.broadcast();
+  final StreamController<String> _remoteCtrl =
+      StreamController<String>.broadcast();
+  final StreamController<String> _errCtrl =
+      StreamController<String>.broadcast();
+
+  List<VyroAudioTrack> localTracks = const [];
+  final Set<String> cachedVideoIds = {};
+  int playStreamCalls = 0;
+  String? lastStreamVideoId;
+  String? lastStreamUrl;
+  int configuredLimitMb = 500;
+  int simulatedCacheBytes = 0;
+
+  @override
+  Stream<NativePlayerStateEvent> get stateStream => _stateCtrl.stream;
+
+  @override
+  Stream<String> get remoteCommandStream => _remoteCtrl.stream;
+
+  @override
+  Stream<String> get errorStream => _errCtrl.stream;
+
+  @override
+  Future<NativePlayerStateEvent> playFile(
+    String path, {
+    String? title,
+    String? artist,
+    String? album,
+    String? artworkPath,
+    int durationMs = 0,
+  }) async {
+    return NativePlayerStateEvent(
+      path: path,
+      isPlaying: true,
+      duration: Duration(milliseconds: durationMs),
+    );
+  }
+
+  @override
+  Future<NativePlayerStateEvent> playStream({
+    required String videoId,
+    String? streamUrl,
+    String? userAgent,
+    String? title,
+    String? artist,
+    String? album,
+    String? thumbnailUrl,
+    int durationMs = 0,
+  }) async {
+    playStreamCalls++;
+    lastStreamVideoId = videoId;
+    lastStreamUrl = streamUrl;
+    if (streamUrl != null && streamUrl.isNotEmpty) {
+      cachedVideoIds.add(videoId);
+      simulatedCacheBytes += 3200000;
+    } else if (!cachedVideoIds.contains(videoId)) {
+      throw Exception('NOT_CACHED');
+    }
+    final ev = NativePlayerStateEvent(
+      path: 'ytm://$videoId',
+      isPlaying: true,
+      duration: Duration(milliseconds: durationMs > 0 ? durationMs : 210000),
+    );
+    _stateCtrl.add(ev);
+    return ev;
+  }
+
+  @override
+  Future<List<String>> getCachedVideoIds() async => cachedVideoIds.toList();
+
+  @override
+  Future<MusicCacheStats> getMusicCacheStats() async => MusicCacheStats(
+        sizeBytes: simulatedCacheBytes,
+        limitMb: configuredLimitMb,
+        count: cachedVideoIds.length,
+      );
+
+  @override
+  Future<void> setMusicCacheLimitMb(int limitMb) async {
+    configuredLimitMb = limitMb;
+  }
+
+  @override
+  Future<void> clearMusicCache() async {
+    cachedVideoIds.clear();
+    simulatedCacheBytes = 0;
+  }
+
+  @override
+  Future<NativePlayerStateEvent> pause() async =>
+      const NativePlayerStateEvent(isPlaying: false);
+
+  @override
+  Future<NativePlayerStateEvent> resume() async =>
+      const NativePlayerStateEvent(isPlaying: true);
+
+  @override
+  Future<NativePlayerStateEvent> seekTo(Duration position) async =>
+      NativePlayerStateEvent(position: position, isPlaying: true);
+
+  @override
+  Future<NativePlayerStateEvent> stop() async => const NativePlayerStateEvent();
+
+  @override
+  Future<List<VyroAudioTrack>> scanDirectories(List<String> directories) async =>
+      localTracks;
+
+  @override
+  Future<VyroAudioTrack?> readMetadata(String path) async => null;
+
+  @override
+  Future<EqualizerHardwareInfo> getEqualizerInfo() async =>
+      const EqualizerHardwareInfo();
+
+  @override
+  Future<EqualizerHardwareInfo> setEqualizerEnabled(bool enabled) async =>
+      EqualizerHardwareInfo(enabled: enabled);
+
+  @override
+  Future<EqualizerHardwareInfo> setEqualizerBand(int band, int levelMb) async =>
+      const EqualizerHardwareInfo();
+
+  @override
+  Future<EqualizerHardwareInfo> setAllEqualizerBands(List<int> levelsMb) async =>
+      EqualizerHardwareInfo(bandLevelsMb: levelsMb);
+
+  @override
+  Future<EqualizerHardwareInfo> setBassBoost(int strength) async =>
+      EqualizerHardwareInfo(bassStrength: strength);
+
+  @override
+  Future<EqualizerHardwareInfo> setVirtualizer(int strength) async =>
+      EqualizerHardwareInfo(virtualizerStrength: strength);
+
+  @override
+  Future<EqualizerHardwareInfo> setLoudnessGain(int gainMb) async =>
+      EqualizerHardwareInfo(loudnessGainMb: gainMb);
+
+  @override
+  Future<void> setPlaybackSpeed(double speed) async {}
+
+  @override
+  void dispose() {
+    _stateCtrl.close();
+    _remoteCtrl.close();
+    _errCtrl.close();
+  }
+}
+
+class _FakeYtMusicService extends YtMusicService {
+  List<VyroAudioTrack> searchResults = const [];
+  List<VyroAudioTrack> upNextResults = const [];
+
+  @override
+  Future<List<VyroAudioTrack>> searchSongs(String query, {int limit = 30}) async =>
+      searchResults;
+
+  @override
+  Future<List<VyroAudioTrack>> getUpNext(String videoId, {int limit = 20}) async =>
+      upNextResults;
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  setUp(() async {
+    SharedPreferences.setMockInitialValues({});
+    await SettingsService.instance.initialize();
+    await SettingsService.instance.reload();
+  });
+
+  group('YouTube Music Innertube Parser & Offline Cache Flow', () {
+    test('parseSearchSongsResponse parses musicResponsiveListItemRenderer entries',
+        () {
+      final sampleJson = <String, dynamic>{
+        'contents': {
+          'sectionListRenderer': {
+            'contents': [
+              {
+                'musicShelfRenderer': {
+                  'contents': [
+                    {
+                      'musicResponsiveListItemRenderer': {
+                        'playlistItemData': {'videoId': 'dQw4w9WgXcQ'},
+                        'flexColumns': [
+                          {
+                            'musicResponsiveListItemFlexColumnRenderer': {
+                              'text': {
+                                'runs': [
+                                  {'text': 'Never Gonna Give You Up'}
+                                ]
+                              }
+                            }
+                          },
+                          {
+                            'musicResponsiveListItemFlexColumnRenderer': {
+                              'text': {
+                                'runs': [
+                                  {'text': 'Canción'},
+                                  {'text': ' • '},
+                                  {'text': 'Rick Astley'},
+                                  {'text': ' • '},
+                                  {'text': 'Whenever You Need Somebody'},
+                                  {'text': ' • '},
+                                  {'text': '3:33'},
+                                ]
+                              }
+                            }
+                          },
+                        ],
+                        'thumbnail': {
+                          'musicThumbnailRenderer': {
+                            'thumbnail': {
+                              'thumbnails': [
+                                {
+                                  'url': '//lh3.googleusercontent.com/small',
+                                  'width': 60,
+                                },
+                                {
+                                  'url': '//lh3.googleusercontent.com/large',
+                                  'width': 544,
+                                },
+                              ]
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      };
+
+      final tracks = YtMusicService.parseSearchSongsResponse(sampleJson);
+      expect(tracks.length, 1);
+      final t = tracks.first;
+      expect(t.effectiveVideoId, 'dQw4w9WgXcQ');
+      expect(t.path, 'ytm://dQw4w9WgXcQ');
+      expect(t.title, 'Never Gonna Give You Up');
+      expect(t.displayArtist, 'Rick Astley');
+      expect(t.album, 'Whenever You Need Somebody');
+      expect(t.durationMs, 213000);
+      expect(t.thumbnailUrl, 'https://lh3.googleusercontent.com/large');
+      expect(t.isStreamTrack, isTrue);
+    });
+
+    test('parseUpNextResponse parses radio tracks and excludes seed videoId', () {
+      final sampleNext = <String, dynamic>{
+        'contents': {
+          'singleColumnMusicWatchNextResultsRenderer': {
+            'playlist': {
+              'playlistPanelRenderer': {
+                'contents': [
+                  {
+                    'playlistPanelVideoRenderer': {
+                      'videoId': 'seed_1',
+                      'title': {
+                        'runs': [
+                          {'text': 'Seed Song'}
+                        ]
+                      },
+                      'shortBylineText': {
+                        'runs': [
+                          {'text': 'Artist 1'}
+                        ]
+                      },
+                      'lengthText': {
+                        'runs': [
+                          {'text': '3:00'}
+                        ]
+                      },
+                    }
+                  },
+                  {
+                    'playlistPanelVideoRenderer': {
+                      'videoId': 'next_2',
+                      'title': {
+                        'runs': [
+                          {'text': 'Up Next Radio Song'}
+                        ]
+                      },
+                      'shortBylineText': {
+                        'runs': [
+                          {'text': 'Artist 2'}
+                        ]
+                      },
+                      'lengthText': {
+                        'runs': [
+                          {'text': '4:15'}
+                        ]
+                      },
+                    }
+                  },
+                ]
+              }
+            }
+          }
+        }
+      };
+
+      final radio = YtMusicService.parseUpNextResponse(
+        sampleNext,
+        excludeVideoId: 'seed_1',
+      );
+      expect(radio.length, 1);
+      expect(radio.first.effectiveVideoId, 'next_2');
+      expect(radio.first.title, 'Up Next Radio Song');
+      expect(radio.first.durationMs, 255000);
+    });
+
+    test(
+        'Streams YT Music online, auto-indexes offline cache, replays cached track without streamResolver, and clears cache without deleting local files',
+        () async {
+      final fakeService = _TestStreamAudioPlayerService()
+        ..localTracks = const [
+          VyroAudioTrack(
+            path: '/storage/Download/VYRO/Audio/local_saved.m4a',
+            title: 'Local Saved Track',
+            artist: 'Offline Artist',
+            durationMs: 190000,
+            modifiedMs: 1000,
+          ),
+        ];
+
+      final onlineTrack = const VyroAudioTrack(
+        path: 'ytm://vid_online_1',
+        videoId: 'vid_online_1',
+        title: 'Midnight Mirage',
+        artist: 'Neon Wave',
+        durationMs: 205000,
+        thumbnailUrl: 'https://example.com/thumb.jpg',
+        isOnlineTrack: true,
+      );
+
+      final fakeYtMusic = _FakeYtMusicService()
+        ..searchResults = [onlineTrack]
+        ..upNextResults = const [
+          VyroAudioTrack(
+            path: 'ytm://vid_radio_2',
+            videoId: 'vid_radio_2',
+            title: 'Radio Followup',
+            artist: 'Synth Radio',
+            durationMs: 195000,
+            isOnlineTrack: true,
+          ),
+        ];
+
+      int resolverCalls = 0;
+      final cubit = MusicPlayerCubit(
+        playerService: fakeService,
+        ytMusicService: fakeYtMusic,
+        streamResolver: (videoId, quality) async {
+          resolverCalls++;
+          return PlaybackStreamInfo(
+            videoId: videoId,
+            streamUrl: 'https://cdn.example.com/$videoId.m4a',
+            userAgent: 'TestUA/1.0',
+          );
+        },
+      );
+
+      await cubit.searchOnlineMusic('Midnight Mirage');
+      expect(cubit.state.exploreTracks.length, 1);
+
+      // Play online stream (triggers resolver, populates SimpleCache + Up Next radio)
+      await cubit.playTrack(onlineTrack, queue: [onlineTrack]);
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+
+      expect(resolverCalls, 1);
+      expect(fakeService.lastStreamVideoId, 'vid_online_1');
+      expect(fakeService.lastStreamUrl, 'https://cdn.example.com/vid_online_1.m4a');
+      expect(cubit.state.queue.length, 2);
+      expect(cubit.state.queue[1].effectiveVideoId, 'vid_radio_2');
+
+      // Simulate offline library refresh: both local file & cached YT Music appear in Sin conexión!
+      await cubit.refreshLibrary();
+      expect(cubit.state.localSavedTracks.length, 1);
+      expect(cubit.state.cachedOfflineTracks.length, 1);
+      expect(cubit.state.libraryTracks.length, 2);
+
+      // Now replay the cached track cleanly offline without calling streamResolver again!
+      final cachedTrack = cubit.state.cachedOfflineTracks.first;
+      await cubit.playTrack(cachedTrack);
+      expect(resolverCalls, 1);
+      expect(fakeService.lastStreamVideoId, 'vid_online_1');
+      expect(fakeService.lastStreamUrl, isNull);
+
+      // Clear music cache removes cached YT Music track but leaves local saved file untouched
+      await cubit.clearMusicCache();
+      expect(cubit.state.cachedOfflineTracks, isEmpty);
+      expect(cubit.state.localSavedTracks.length, 1);
+
+      await cubit.close();
+    });
+
+    testWidgets(
+        'VyroNowPlayingScreen displays offline cache badge, Download action, and interactive Cola sheet',
+        (tester) async {
+      final fakeService = _TestStreamAudioPlayerService();
+      final downloadBloc = DownloadBloc(
+        queueManager: DownloadQueueManager.isolated(
+          manageForegroundService: false,
+        ),
+        useForegroundIsolate: false,
+      );
+      const cachedYtTrack = VyroAudioTrack(
+        path: 'ytm://vid_ui_1',
+        videoId: 'vid_ui_1',
+        title: 'Starlight Synth',
+        artist: 'Retro Vibes',
+        durationMs: 215000,
+        isOnlineTrack: true,
+        isCachedOffline: true,
+      );
+      fakeService.cachedVideoIds.add('vid_ui_1');
+
+      final fakeYtMusic = _FakeYtMusicService();
+      final cubit = MusicPlayerCubit(
+        playerService: fakeService,
+        ytMusicService: fakeYtMusic,
+      );
+      await cubit.playTrack(cachedYtTrack, queue: [cachedYtTrack]);
+
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() => tester.view.resetPhysicalSize());
+
+      await tester.pumpWidget(
+        MultiBlocProvider(
+          providers: [
+            BlocProvider<DownloadBloc>.value(value: downloadBloc),
+            BlocProvider<MusicPlayerCubit>.value(value: cubit),
+          ],
+          child: MaterialApp(
+            theme: VyroTheme.buildDark(),
+            home: const VyroNowPlayingScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('EN CACHÉ OFFLINE'), findsOneWidget);
+      expect(find.text('Starlight Synth'), findsOneWidget);
+      expect(find.text('Retro Vibes'), findsOneWidget);
+      expect(find.text('Cola (1)'), findsOneWidget);
+      expect(find.text('Guardar'), findsOneWidget);
+
+      await tester.tap(find.text('Cola (1)'));
+      await tester.pumpAndSettle();
+      expect(find.text('Cola · A continuación (1)'), findsOneWidget);
+
+      await cubit.close();
+    });
+  });
+}

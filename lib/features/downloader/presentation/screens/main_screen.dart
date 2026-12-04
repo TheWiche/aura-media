@@ -10,6 +10,7 @@ import '../../../../shared/navigation/vyro_bottom_navigation.dart';
 import '../../../../shared/widgets/vyro_logo.dart';
 import '../../../music_player/presentation/bloc/music_player_cubit.dart';
 import '../../../music_player/presentation/screens/music_tab.dart';
+import '../../../music_player/presentation/screens/vyro_now_playing_screen.dart';
 import '../../../music_player/presentation/widgets/vyro_mini_player.dart';
 import '../../../settings/presentation/screens/settings_tab.dart';
 import '../../data/models/download_task.dart';
@@ -138,11 +139,15 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   }
 
   void _openSettingsScreen() {
+    final playerCubit = context.read<MusicPlayerCubit>();
     Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => SettingsScreen(
-          currentThemeMode: _selectedThemeMode,
-          onThemeModeChanged: _handleThemeModeChanged,
+        builder: (_) => BlocProvider<MusicPlayerCubit>.value(
+          value: playerCubit,
+          child: SettingsScreen(
+            currentThemeMode: _selectedThemeMode,
+            onThemeModeChanged: _handleThemeModeChanged,
+          ),
         ),
       ),
     );
@@ -163,7 +168,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
             onOpenSettings: _openSettingsScreen,
           ),
           DownloadsTab(
-            onPlayAudioInPlayer: () => _onTabSelected(2),
+            onPlayAudioInPlayer: () => VyroNowPlayingScreen.open(context),
           ),
           MusicTab(
             onGoToDownloads: () => _onTabSelected(1),
@@ -175,7 +180,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
             },
           ),
           LibraryTab(
-            onPlayAudioInPlayer: () => _onTabSelected(2),
+            onPlayAudioInPlayer: () => VyroNowPlayingScreen.open(context),
           ),
         ];
 
@@ -242,10 +247,9 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
           bottomNavigationBar: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              if (_currentIndex != 2)
-                VyroMiniPlayer(
-                  onOpenFullPlayer: () => _onTabSelected(2),
-                ),
+              VyroMiniPlayer(
+                onOpenFullPlayer: () => VyroNowPlayingScreen.open(context),
+              ),
               VyroBottomNavigation(
                 currentIndex: _currentIndex,
                 onDestinationSelected: _onTabSelected,

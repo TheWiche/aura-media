@@ -6,8 +6,6 @@ import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaMetadataRetriever
-import android.media.MediaPlayer
-import android.media.PlaybackParams
 import android.media.audiofx.AudioEffect
 import android.media.audiofx.BassBoost
 import android.media.audiofx.Equalizer
@@ -19,20 +17,44 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
 import android.util.Size
+import androidx.annotation.OptIn
+import androidx.media3.common.AudioAttributes as Media3AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.database.StandaloneDatabaseProvider
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.cache.CacheDataSink
+import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.cache.ContentMetadata
+import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
+import androidx.media3.datasource.cache.SimpleCache
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
 import java.security.MessageDigest
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.Executors
 
 /**
- * VyroAudioEngine — Native Android MediaPlayer + MediaStore rapid scanner +
- * hardware AudioFX DSP (Equalizer, BassBoost, Virtualizer, LoudnessEnhancer) +
+ * VyroAudioEngine — Native Android Media3 ExoPlayer + SimpleCache (auto offline caching) +
+ * MediaStore rapid scanner + hardware AudioFX DSP (Equalizer, BassBoost, Virtualizer, LoudnessEnhancer) +
  * AudioFocus + MediaSession notification sync.
  */
+@OptIn(UnstableApi::class)
 object VyroAudioEngine {
     const val CHANNEL = "com.vyro.app/audio_player"
+    private const val CACHE_PREFS = "vyro_audio_cache_prefs"
+    private const val PREF_CACHE_LIMIT_MB = "cache_limit_mb"
+    private const val DEFAULT_CACHE_LIMIT_MB = 500
+    private const val STREAM_CACHE_PREFIX = "ytm_"
 
     private val executor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -43,7 +65,11 @@ object VyroAudioEngine {
     private val channels = CopyOnWriteArraySet<MethodChannel>()
 
     private var appContext: Context? = null
-    private var mediaPlayer: MediaPlayer? = null
+    private var exoPlayer: ExoPlayer? = null
+    private var musicCache: SimpleCache? = null
+    private var cacheDatabaseProvider: StandaloneDatabaseProvider? = null
+    private var activeCacheLimitMb: Int = DEFAULT_CACHE_LIMIT_MB
+
     private var currentPath: String? = null
     private var currentTitle: String = "VYRO"
     private var currentArtist: String = ""
@@ -51,12 +77,13 @@ object VyroAudioEngine {
     private var currentArtworkPath: String? = null
     private var currentFallbackDurationMs: Int = 0
     private var isPrepared = false
+    private var isBuffering = false
 
     // AudioFocus
     private var audioFocusRequest: AudioFocusRequest? = null
     private var pausedByTransientFocusLoss = false
 
-    // Hardware AudioFX tied to the active MediaPlayer audioSessionId
+    // Hardware AudioFX tied to the active ExoPlayer audioSessionId
     private var activeSessionId: Int = 0
     private var equalizer: Equalizer? = null
     private var bassBoost: BassBoost? = null
@@ -89,7 +116,8 @@ object VyroAudioEngine {
         override fun run() {
             val shouldContinue: Boolean
             synchronized(lock) {
-                shouldContinue = isPrepared && mediaPlayer?.isPlaying == true
+                val p = exoPlayer
+                shouldContinue = isPrepared && p != null && (p.isPlaying || isBuffering)
             }
             emitState(completed = false)
             if (shouldContinue) {
@@ -98,36 +126,46 @@ object VyroAudioEngine {
         }
     }
 
+    private fun runOnMain(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            block()
+        } else {
+            mainHandler.post(block)
+        }
+    }
+
     private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { change ->
         val ctx = appContext ?: return@OnAudioFocusChangeListener
-        when (change) {
-            AudioManager.AUDIOFOCUS_LOSS -> {
-                pausedByTransientFocusLoss = false
-                pause(ctx)
-            }
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
-                val wasPlaying = synchronized(lock) { isPrepared && mediaPlayer?.isPlaying == true }
-                if (wasPlaying) {
-                    pausedByTransientFocusLoss = true
+        runOnMain {
+            when (change) {
+                AudioManager.AUDIOFOCUS_LOSS -> {
+                    pausedByTransientFocusLoss = false
                     pause(ctx)
                 }
-            }
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
-                synchronized(lock) {
-                    try {
-                        mediaPlayer?.setVolume(0.28f, 0.28f)
-                    } catch (_: Exception) {}
+                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                    val wasPlaying = synchronized(lock) { isPrepared && exoPlayer?.isPlaying == true }
+                    if (wasPlaying) {
+                        pausedByTransientFocusLoss = true
+                        pause(ctx)
+                    }
                 }
-            }
-            AudioManager.AUDIOFOCUS_GAIN -> {
-                synchronized(lock) {
-                    try {
-                        mediaPlayer?.setVolume(1.0f, 1.0f)
-                    } catch (_: Exception) {}
+                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                    synchronized(lock) {
+                        try {
+                            exoPlayer?.volume = 0.28f
+                        } catch (_: Exception) {}
+                    }
                 }
-                if (pausedByTransientFocusLoss) {
-                    pausedByTransientFocusLoss = false
-                    resume(ctx)
+                AudioManager.AUDIOFOCUS_GAIN -> {
+                    synchronized(lock) {
+                        try {
+                            exoPlayer?.volume = 1.0f
+                        } catch (_: Exception) {}
+                    }
+                    if (pausedByTransientFocusLoss) {
+                        pausedByTransientFocusLoss = false
+                        resume(ctx)
+                    }
                 }
             }
         }
@@ -142,20 +180,32 @@ object VyroAudioEngine {
     }
 
     fun handleMediaButtonPlayPause(context: Context) {
-        val playing = synchronized(lock) { isPrepared && mediaPlayer?.isPlaying == true }
-        if (playing) pause(context) else resume(context)
+        runOnMain {
+            val playing = synchronized(lock) { isPrepared && exoPlayer?.isPlaying == true }
+            if (playing) pause(context) else resume(context)
+        }
     }
 
-    fun pauseFromSession(context: Context) = pause(context)
-    fun resumeFromSession(context: Context) = resume(context)
-    fun seekFromSession(context: Context, posMs: Int) = seekTo(context, posMs)
-    fun stopFromNotification(context: Context) = stop(context, stopService = false)
+    fun pauseFromSession(context: Context) = runOnMain { pause(context) }
+    fun resumeFromSession(context: Context) = runOnMain { resume(context) }
+    fun seekFromSession(context: Context, posMs: Int) = runOnMain { seekTo(context, posMs) }
+    fun stopFromNotification(context: Context) = runOnMain { stop(context, stopService = false) }
 
     fun emitRemoteAction(action: String) {
         mainHandler.post {
             for (ch in channels) {
                 try {
                     ch.invokeMethod("onRemoteCommand", action)
+                } catch (_: Exception) {}
+            }
+        }
+    }
+
+    private fun emitPlayerError(message: String) {
+        mainHandler.post {
+            for (ch in channels) {
+                try {
+                    ch.invokeMethod("onPlayerError", message)
                 } catch (_: Exception) {}
             }
         }
@@ -308,8 +358,237 @@ object VyroAudioEngine {
                     mainHandler.post { result.success(scanned) }
                 }
             }
+            "playStream" -> {
+                val videoId = call.argument<String>("videoId")?.trim()
+                if (videoId.isNullOrEmpty()) {
+                    result.error("INVALID_ARGS", "Missing videoId", null)
+                    return
+                }
+                val streamUrl = call.argument<String>("streamUrl")?.trim()
+                val userAgent = call.argument<String>("userAgent")?.trim()
+                val title = call.argument<String>("title")?.trim()
+                val artist = call.argument<String>("artist")?.trim()
+                val album = call.argument<String>("album")?.trim()
+                val thumbnailUrl = call.argument<String>("thumbnailUrl")?.trim()
+                val hintDurationMs = call.argument<Number>("durationMs")?.toInt() ?: 0
+                playStream(
+                    context.applicationContext,
+                    videoId = videoId,
+                    streamUrl = streamUrl,
+                    userAgent = userAgent,
+                    title = title,
+                    artist = artist,
+                    album = album,
+                    thumbnailUrl = thumbnailUrl,
+                    hintDurationMs = hintDurationMs,
+                    result = result,
+                )
+            }
+            "getCachedVideoIds" -> {
+                executor.execute {
+                    val ids = getCachedVideoIds(context.applicationContext)
+                    mainHandler.post { result.success(ids) }
+                }
+            }
+            "getMusicCacheStats" -> {
+                executor.execute {
+                    val stats = getMusicCacheStats(context.applicationContext)
+                    mainHandler.post { result.success(stats) }
+                }
+            }
+            "setMusicCacheLimitMb" -> {
+                val limitMb = (call.argument<Number>("limitMb")?.toInt() ?: DEFAULT_CACHE_LIMIT_MB)
+                    .coerceIn(100, 4096)
+                setMusicCacheLimitMb(context.applicationContext, limitMb)
+                result.success(true)
+            }
+            "clearMusicCache" -> {
+                clearMusicCache(context.applicationContext)
+                result.success(true)
+            }
             else -> result.notImplemented()
         }
+    }
+
+    private fun readConfiguredCacheLimitMb(context: Context): Int {
+        val prefs = context.getSharedPreferences(CACHE_PREFS, Context.MODE_PRIVATE)
+        return prefs.getInt(PREF_CACHE_LIMIT_MB, DEFAULT_CACHE_LIMIT_MB).coerceIn(100, 4096)
+    }
+
+    private fun getOrCreateCache(context: Context): SimpleCache {
+        synchronized(lock) {
+            val existing = musicCache
+            if (existing != null) return existing
+            val limitMb = readConfiguredCacheLimitMb(context)
+            activeCacheLimitMb = limitMb
+            val cacheDir = File(context.filesDir, "vyro_music_cache").apply {
+                if (!exists()) mkdirs()
+            }
+            val dbProvider = cacheDatabaseProvider ?: StandaloneDatabaseProvider(context.applicationContext).also {
+                cacheDatabaseProvider = it
+            }
+            val evictor = LeastRecentlyUsedCacheEvictor(limitMb.toLong() * 1024L * 1024L)
+            return SimpleCache(cacheDir, evictor, dbProvider).also {
+                musicCache = it
+            }
+        }
+    }
+
+    private fun isKeyPlayableOffline(cache: SimpleCache, cacheKey: String): Boolean {
+        return try {
+            val metaLen = ContentMetadata.getContentLength(cache.getContentMetadata(cacheKey))
+            if (metaLen > 0L) {
+                val cachedBytes = cache.getCachedBytes(cacheKey, 0L, metaLen)
+                cachedBytes >= (metaLen * 0.80).toLong() || cachedBytes >= 512L * 1024L
+            } else {
+                val cachedBytes = cache.getCachedBytes(cacheKey, 0L, 1024L * 1024L)
+                cachedBytes >= 256L * 1024L
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun getCachedVideoIds(context: Context): List<String> {
+        val cache = getOrCreateCache(context)
+        val ids = mutableListOf<String>()
+        for (key in cache.keys) {
+            if (key.startsWith(STREAM_CACHE_PREFIX) && isKeyPlayableOffline(cache, key)) {
+                ids.add(key.removePrefix(STREAM_CACHE_PREFIX))
+            }
+        }
+        return ids
+    }
+
+    private fun getMusicCacheStats(context: Context): Map<String, Any> {
+        val cache = getOrCreateCache(context)
+        val limitMb = readConfiguredCacheLimitMb(context)
+        var count = 0
+        for (key in cache.keys) {
+            if (key.startsWith(STREAM_CACHE_PREFIX) && isKeyPlayableOffline(cache, key)) {
+                count++
+            }
+        }
+        return mapOf(
+            "sizeBytes" to cache.cacheSpace,
+            "limitMb" to limitMb,
+            "count" to count,
+        )
+    }
+
+    private fun setMusicCacheLimitMb(context: Context, limitMb: Int) {
+        context.getSharedPreferences(CACHE_PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putInt(PREF_CACHE_LIMIT_MB, limitMb)
+            .apply()
+        synchronized(lock) {
+            activeCacheLimitMb = limitMb
+            val isStreamingNow = currentPath?.startsWith("ytm://") == true && exoPlayer != null
+            if (!isStreamingNow && musicCache != null) {
+                try { musicCache?.release() } catch (_: Exception) {}
+                musicCache = null
+            }
+        }
+    }
+
+    private fun clearMusicCache(context: Context) {
+        mainHandler.removeCallbacks(progressRunnable)
+        synchronized(lock) {
+            if (currentPath?.startsWith("ytm://") == true) {
+                releasePlayerLocked(context)
+                currentPath = null
+            }
+            try { musicCache?.release() } catch (_: Exception) {}
+            musicCache = null
+            val cacheDir = File(context.filesDir, "vyro_music_cache")
+            if (cacheDir.exists()) {
+                cacheDir.deleteRecursively()
+            }
+        }
+        emitState(completed = false)
+    }
+
+    private fun createConfiguredExoPlayer(context: Context): ExoPlayer {
+        val attrs = Media3AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+            .build()
+        val player = ExoPlayer.Builder(context.applicationContext)
+            .setAudioAttributes(attrs, false)
+            .build()
+        player.addListener(object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                val ctx = appContext ?: context.applicationContext
+                when (playbackState) {
+                    Player.STATE_BUFFERING -> {
+                        synchronized(lock) { isBuffering = true }
+                        emitState(completed = false)
+                    }
+                    Player.STATE_READY -> {
+                        var shouldAttachSession = 0
+                        synchronized(lock) {
+                            isBuffering = false
+                            isPrepared = true
+                            val sid = player.audioSessionId
+                            if (sid > 0 && sid != activeSessionId) {
+                                activeSessionId = sid
+                                shouldAttachSession = sid
+                            }
+                            if (shouldAttachSession > 0) {
+                                attachEffectsToSessionLocked(ctx, shouldAttachSession)
+                            }
+                            applyPlaybackSpeedLocked()
+                        }
+                        syncNotificationLocked(ctx)
+                        emitState(completed = false)
+                    }
+                    Player.STATE_ENDED -> {
+                        mainHandler.removeCallbacks(progressRunnable)
+                        synchronized(lock) { isBuffering = false }
+                        emitState(completed = true)
+                        syncNotificationLocked(ctx)
+                    }
+                    Player.STATE_IDLE -> {
+                        synchronized(lock) { isBuffering = false }
+                    }
+                }
+            }
+
+            override fun onIsPlayingChanged(playing: Boolean) {
+                val ctx = appContext ?: context.applicationContext
+                if (playing) {
+                    mainHandler.removeCallbacks(progressRunnable)
+                    mainHandler.postDelayed(progressRunnable, 250L)
+                } else {
+                    mainHandler.removeCallbacks(progressRunnable)
+                }
+                syncNotificationLocked(ctx)
+                emitState(completed = false)
+            }
+
+            override fun onAudioSessionIdChanged(audioSessionId: Int) {
+                val ctx = appContext ?: context.applicationContext
+                synchronized(lock) {
+                    if (audioSessionId > 0 && audioSessionId != activeSessionId) {
+                        activeSessionId = audioSessionId
+                        attachEffectsToSessionLocked(ctx, audioSessionId)
+                    }
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                val ctx = appContext ?: context.applicationContext
+                mainHandler.removeCallbacks(progressRunnable)
+                synchronized(lock) {
+                    isBuffering = false
+                    releasePlayerLocked(ctx)
+                    currentPath = null
+                }
+                emitPlayerError(error.localizedMessage ?: "Error al reproducir audio")
+                emitState(completed = false)
+            }
+        })
+        return player
     }
 
     private fun playFile(
@@ -333,29 +612,9 @@ object VyroAudioEngine {
 
         synchronized(lock) {
             releasePlayerLocked(context)
-            val player = MediaPlayer()
+            val player = createConfiguredExoPlayer(context)
             try {
-                player.setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                        .build()
-                )
-                player.setDataSource(file.absolutePath)
-                player.prepare()
-                player.setOnCompletionListener {
-                    mainHandler.removeCallbacks(progressRunnable)
-                    emitState(completed = true)
-                    appContext?.let { syncNotificationLocked(it) }
-                }
-                player.setOnErrorListener { _, _, _ ->
-                    mainHandler.removeCallbacks(progressRunnable)
-                    appContext?.let { releasePlayerLocked(it) }
-                    emitState(completed = false)
-                    true
-                }
-
-                mediaPlayer = player
+                exoPlayer = player
                 currentPath = file.absolutePath
                 currentTitle = title?.takeIf { it.isNotEmpty() } ?: file.nameWithoutExtension
                 currentArtist = artist?.takeIf { it.isNotEmpty() } ?: "Artista desconocido"
@@ -363,19 +622,21 @@ object VyroAudioEngine {
                 currentArtworkPath = artworkPath
                 currentFallbackDurationMs = maxOf(0, hintDurationMs)
                 isPrepared = true
+                isBuffering = false
 
-                val sessionId = player.audioSessionId
-                activeSessionId = sessionId
-                attachEffectsToSessionLocked(context, sessionId)
+                val mediaItem = MediaItem.fromUri(Uri.fromFile(file))
+                player.setMediaItem(mediaItem)
+                player.prepare()
                 applyPlaybackSpeedLocked()
-                player.start()
+                player.play()
             } catch (e: Exception) {
                 try {
                     player.release()
                 } catch (_: Exception) {}
-                mediaPlayer = null
+                exoPlayer = null
                 currentPath = null
                 isPrepared = false
+                isBuffering = false
                 result.error("PLAY_ERROR", e.message ?: "No se pudo reproducir el archivo", null)
                 return
             }
@@ -413,6 +674,145 @@ object VyroAudioEngine {
         emitState(completed = false)
         mainHandler.postDelayed(progressRunnable, 250L)
         result.success(buildStateMap(completed = false))
+    }
+
+    private fun playStream(
+        context: Context,
+        videoId: String,
+        streamUrl: String?,
+        userAgent: String?,
+        title: String?,
+        artist: String?,
+        album: String?,
+        thumbnailUrl: String?,
+        hintDurationMs: Int,
+        result: MethodChannel.Result,
+    ) {
+        val cache = getOrCreateCache(context)
+        val cacheKey = "$STREAM_CACHE_PREFIX$videoId"
+        val hasAnyCached = try {
+            cache.getCachedBytes(cacheKey, 0L, 64L * 1024L) > 0L
+        } catch (_: Exception) {
+            false
+        }
+
+        if (streamUrl.isNullOrBlank() && !hasAnyCached) {
+            result.error("NOT_CACHED", "Sin conexión y sin copia en caché para $videoId", null)
+            return
+        }
+
+        mainHandler.removeCallbacks(progressRunnable)
+        requestAudioFocus(context)
+
+        val streamPathKey = "ytm://$videoId"
+        val cachedArtFile = File(context.cacheDir, "thumb_ytm_${md5(videoId)}.jpg")
+
+        synchronized(lock) {
+            releasePlayerLocked(context)
+            val player = createConfiguredExoPlayer(context)
+            try {
+                val httpFactory = DefaultHttpDataSource.Factory()
+                    .setAllowCrossProtocolRedirects(true)
+                    .setConnectTimeoutMs(12000)
+                    .setReadTimeoutMs(15000)
+                    .apply {
+                        if (!userAgent.isNullOrBlank()) {
+                            setUserAgent(userAgent)
+                        }
+                    }
+                val cacheDataSourceFactory = CacheDataSource.Factory()
+                    .setCache(cache)
+                    .setUpstreamDataSourceFactory(httpFactory)
+                    .setCacheWriteDataSinkFactory(
+                        CacheDataSink.Factory()
+                            .setCache(cache)
+                            .setFragmentSize(2L * 1024L * 1024L)
+                    )
+
+                val effectiveUri = streamUrl?.takeIf { it.isNotBlank() }
+                    ?: "https://vyro.cache/$cacheKey"
+                val mediaItem = MediaItem.Builder()
+                    .setUri(effectiveUri)
+                    .setMediaId(videoId)
+                    .setCustomCacheKey(cacheKey)
+                    .build()
+                val mediaSource = ProgressiveMediaSource.Factory(cacheDataSourceFactory)
+                    .createMediaSource(mediaItem)
+
+                exoPlayer = player
+                currentPath = streamPathKey
+                currentTitle = title?.takeIf { it.isNotEmpty() } ?: "YouTube Music"
+                currentArtist = artist?.takeIf { it.isNotEmpty() } ?: "Artista desconocido"
+                currentAlbum = album ?: ""
+                currentArtworkPath = if (cachedArtFile.exists() && cachedArtFile.length() > 0L) {
+                    cachedArtFile.absolutePath
+                } else {
+                    null
+                }
+                currentFallbackDurationMs = maxOf(0, hintDurationMs)
+                isPrepared = true
+                isBuffering = !hasAnyCached
+
+                player.setMediaSource(mediaSource)
+                player.prepare()
+                applyPlaybackSpeedLocked()
+                player.play()
+            } catch (e: Exception) {
+                try {
+                    player.release()
+                } catch (_: Exception) {}
+                exoPlayer = null
+                currentPath = null
+                isPrepared = false
+                isBuffering = false
+                result.error("STREAM_ERROR", e.message ?: "No se pudo reproducir el stream", null)
+                return
+            }
+        }
+
+        // Cache thumbnail locally for notification MediaSession artwork
+        if (!thumbnailUrl.isNullOrBlank() && (!cachedArtFile.exists() || cachedArtFile.length() == 0L)) {
+            cacheRemoteArtwork(context, streamPathKey, thumbnailUrl, cachedArtFile)
+        }
+
+        syncNotificationLocked(context)
+        emitState(completed = false)
+        mainHandler.postDelayed(progressRunnable, 250L)
+        result.success(buildStateMap(completed = false))
+    }
+
+    private fun cacheRemoteArtwork(
+        context: Context,
+        expectedPath: String,
+        thumbnailUrl: String,
+        targetFile: File,
+    ) {
+        executor.execute {
+            try {
+                val conn = (URL(thumbnailUrl).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 8000
+                    readTimeout = 8000
+                    instanceFollowRedirects = true
+                }
+                if (conn.responseCode in 200..299) {
+                    val bytes = conn.inputStream.use { it.readBytes() }
+                    if (bytes.isNotEmpty()) {
+                        targetFile.writeBytes(bytes)
+                        var shouldUpdate = false
+                        synchronized(lock) {
+                            if (currentPath == expectedPath) {
+                                currentArtworkPath = targetFile.absolutePath
+                                shouldUpdate = true
+                            }
+                        }
+                        if (shouldUpdate) {
+                            mainHandler.post { syncNotificationLocked(context) }
+                        }
+                    }
+                }
+                conn.disconnect()
+            } catch (_: Exception) {}
+        }
     }
 
     private fun attachEffectsToSessionLocked(context: Context, sessionId: Int) {
@@ -543,15 +943,10 @@ object VyroAudioEngine {
     }
 
     private fun applyPlaybackSpeedLocked() {
-        val player = mediaPlayer ?: return
-        if (!isPrepared || Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
+        val player = exoPlayer ?: return
+        if (!isPrepared) return
         try {
-            val wasPlaying = player.isPlaying
-            val params = PlaybackParams().setSpeed(playbackSpeed)
-            player.playbackParams = params
-            if (!wasPlaying && player.isPlaying) {
-                player.pause()
-            }
+            player.playbackParameters = PlaybackParameters(playbackSpeed)
         } catch (_: Exception) {}
     }
 
@@ -580,7 +975,7 @@ object VyroAudioEngine {
     private fun pause(context: Context) {
         mainHandler.removeCallbacks(progressRunnable)
         synchronized(lock) {
-            val player = mediaPlayer ?: return
+            val player = exoPlayer ?: return
             if (isPrepared && player.isPlaying) {
                 player.pause()
             }
@@ -592,9 +987,9 @@ object VyroAudioEngine {
     private fun resume(context: Context) {
         requestAudioFocus(context)
         synchronized(lock) {
-            val player = mediaPlayer ?: return
+            val player = exoPlayer ?: return
             if (isPrepared && !player.isPlaying) {
-                player.start()
+                player.play()
             }
         }
         syncNotificationLocked(context)
@@ -605,20 +1000,17 @@ object VyroAudioEngine {
 
     private fun seekTo(context: Context, positionMs: Int) {
         synchronized(lock) {
-            val player = mediaPlayer ?: return
+            val player = exoPlayer ?: return
             if (isPrepared) {
                 val rawDur = try {
-                    player.duration
+                    val d = player.duration
+                    if (d == C.TIME_UNSET || d < 0L) 0 else d.toInt()
                 } catch (_: Exception) {
                     0
                 }
                 val maxDur = maxOf(rawDur, currentFallbackDurationMs)
                 val safePos = if (maxDur > 0) positionMs.coerceIn(0, maxDur) else maxOf(0, positionMs)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    player.seekTo(safePos.toLong(), MediaPlayer.SEEK_CLOSEST)
-                } else {
-                    player.seekTo(safePos)
-                }
+                player.seekTo(safePos.toLong())
             }
         }
         syncNotificationLocked(context)
@@ -719,22 +1111,28 @@ object VyroAudioEngine {
 
     private fun releasePlayerLocked(context: Context) {
         releaseEffectsLocked(context)
-        try { mediaPlayer?.stop() } catch (_: Exception) {}
-        try { mediaPlayer?.release() } catch (_: Exception) {}
-        mediaPlayer = null
+        try { exoPlayer?.stop() } catch (_: Exception) {}
+        try { exoPlayer?.release() } catch (_: Exception) {}
+        exoPlayer = null
         isPrepared = false
+        isBuffering = false
     }
 
     private fun buildStateMap(completed: Boolean): Map<String, Any?> {
         synchronized(lock) {
-            val player = mediaPlayer
+            val player = exoPlayer
             val playing = try {
                 isPrepared && player?.isPlaying == true
             } catch (_: Exception) {
                 false
             }
             val rawDurationMs = try {
-                if (isPrepared && player != null) maxOf(0, player.duration) else 0
+                if (isPrepared && player != null) {
+                    val d = player.duration
+                    if (d == C.TIME_UNSET || d < 0L) 0 else d.toInt()
+                } else {
+                    0
+                }
             } catch (_: Exception) {
                 0
             }
@@ -743,7 +1141,7 @@ object VyroAudioEngine {
                 if (completed) {
                     durationMs
                 } else if (isPrepared && player != null) {
-                    maxOf(0, player.currentPosition)
+                    maxOf(0, player.currentPosition.toInt())
                 } else {
                     0
                 }
@@ -754,6 +1152,7 @@ object VyroAudioEngine {
             return mapOf(
                 "path" to currentPath,
                 "isPlaying" to playing,
+                "isBuffering" to isBuffering,
                 "positionMs" to positionMs,
                 "durationMs" to durationMs,
                 "completed" to completed,

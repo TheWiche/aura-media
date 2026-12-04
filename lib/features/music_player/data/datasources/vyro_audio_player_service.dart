@@ -9,6 +9,7 @@ import '../models/vyro_audio_track.dart';
 class NativePlayerStateEvent {
   final String? path;
   final bool isPlaying;
+  final bool isBuffering;
   final Duration position;
   final Duration duration;
   final bool completed;
@@ -16,6 +17,7 @@ class NativePlayerStateEvent {
   const NativePlayerStateEvent({
     this.path,
     this.isPlaying = false,
+    this.isBuffering = false,
     this.position = Duration.zero,
     this.duration = Duration.zero,
     this.completed = false,
@@ -27,9 +29,30 @@ class NativePlayerStateEvent {
     return NativePlayerStateEvent(
       path: map['path'] as String?,
       isPlaying: map['isPlaying'] as bool? ?? false,
+      isBuffering: map['isBuffering'] as bool? ?? false,
       position: Duration(milliseconds: posMs < 0 ? 0 : posMs),
       duration: Duration(milliseconds: durMs < 0 ? 0 : durMs),
       completed: map['completed'] as bool? ?? false,
+    );
+  }
+}
+
+class MusicCacheStats {
+  final int sizeBytes;
+  final int limitMb;
+  final int count;
+
+  const MusicCacheStats({
+    this.sizeBytes = 0,
+    this.limitMb = 500,
+    this.count = 0,
+  });
+
+  factory MusicCacheStats.fromMap(Map<dynamic, dynamic> map) {
+    return MusicCacheStats(
+      sizeBytes: (map['sizeBytes'] as num?)?.toInt() ?? 0,
+      limitMb: (map['limitMb'] as num?)?.toInt() ?? 500,
+      count: (map['count'] as num?)?.toInt() ?? 0,
     );
   }
 }
@@ -99,6 +122,7 @@ class EqualizerHardwareInfo {
 abstract class VyroAudioPlayerService {
   Stream<NativePlayerStateEvent> get stateStream;
   Stream<String> get remoteCommandStream;
+  Stream<String> get errorStream;
 
   Future<NativePlayerStateEvent> playFile(
     String path, {
@@ -108,6 +132,23 @@ abstract class VyroAudioPlayerService {
     String? artworkPath,
     int durationMs = 0,
   });
+
+  Future<NativePlayerStateEvent> playStream({
+    required String videoId,
+    String? streamUrl,
+    String? userAgent,
+    String? title,
+    String? artist,
+    String? album,
+    String? thumbnailUrl,
+    int durationMs = 0,
+  });
+
+  Future<List<String>> getCachedVideoIds();
+  Future<MusicCacheStats> getMusicCacheStats();
+  Future<void> setMusicCacheLimitMb(int limitMb);
+  Future<void> clearMusicCache();
+
   Future<NativePlayerStateEvent> pause();
   Future<NativePlayerStateEvent> resume();
   Future<NativePlayerStateEvent> seekTo(Duration position);
@@ -139,12 +180,17 @@ class NativeAndroidAudioPlayerService implements VyroAudioPlayerService {
       StreamController<NativePlayerStateEvent>.broadcast();
   final StreamController<String> _remoteCommandController =
       StreamController<String>.broadcast();
+  final StreamController<String> _errorController =
+      StreamController<String>.broadcast();
 
   @override
   Stream<NativePlayerStateEvent> get stateStream => _stateController.stream;
 
   @override
   Stream<String> get remoteCommandStream => _remoteCommandController.stream;
+
+  @override
+  Stream<String> get errorStream => _errorController.stream;
 
   Future<dynamic> _handleCallback(MethodCall call) async {
     if (call.method == 'onPlayerStateChanged' && call.arguments is Map) {
@@ -155,6 +201,10 @@ class NativeAndroidAudioPlayerService implements VyroAudioPlayerService {
     } else if (call.method == 'onRemoteCommand' && call.arguments is String) {
       if (!_remoteCommandController.isClosed) {
         _remoteCommandController.add(call.arguments as String);
+      }
+    } else if (call.method == 'onPlayerError' && call.arguments is String) {
+      if (!_errorController.isClosed) {
+        _errorController.add(call.arguments as String);
       }
     }
     return null;
@@ -186,6 +236,82 @@ class NativeAndroidAudioPlayerService implements VyroAudioPlayerService {
     return res != null
         ? NativePlayerStateEvent.fromMap(res)
         : NativePlayerStateEvent(path: path);
+  }
+
+  @override
+  Future<NativePlayerStateEvent> playStream({
+    required String videoId,
+    String? streamUrl,
+    String? userAgent,
+    String? title,
+    String? artist,
+    String? album,
+    String? thumbnailUrl,
+    int durationMs = 0,
+  }) async {
+    final virtualPath = 'ytm://$videoId';
+    if (!Platform.isAndroid) {
+      return NativePlayerStateEvent(path: virtualPath, isPlaying: true);
+    }
+    final res = await _channel.invokeMethod<Map<dynamic, dynamic>>(
+      'playStream',
+      {
+        'videoId': videoId,
+        'streamUrl': streamUrl,
+        'userAgent': userAgent,
+        'title': title,
+        'artist': artist,
+        'album': album,
+        'thumbnailUrl': thumbnailUrl,
+        'durationMs': durationMs,
+      },
+    );
+    return res != null
+        ? NativePlayerStateEvent.fromMap(res)
+        : NativePlayerStateEvent(path: virtualPath);
+  }
+
+  @override
+  Future<List<String>> getCachedVideoIds() async {
+    if (!Platform.isAndroid) return const [];
+    try {
+      final raw = await _channel.invokeMethod<List<dynamic>>('getCachedVideoIds');
+      if (raw == null) return const [];
+      return raw.map((e) => e.toString()).where((s) => s.isNotEmpty).toList();
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  @override
+  Future<MusicCacheStats> getMusicCacheStats() async {
+    if (!Platform.isAndroid) return const MusicCacheStats();
+    try {
+      final raw =
+          await _channel.invokeMethod<Map<dynamic, dynamic>>('getMusicCacheStats');
+      return raw != null ? MusicCacheStats.fromMap(raw) : const MusicCacheStats();
+    } catch (_) {
+      return const MusicCacheStats();
+    }
+  }
+
+  @override
+  Future<void> setMusicCacheLimitMb(int limitMb) async {
+    if (!Platform.isAndroid) return;
+    try {
+      await _channel.invokeMethod<bool>(
+        'setMusicCacheLimitMb',
+        {'limitMb': limitMb},
+      );
+    } catch (_) {}
+  }
+
+  @override
+  Future<void> clearMusicCache() async {
+    if (!Platform.isAndroid) return;
+    try {
+      await _channel.invokeMethod<bool>('clearMusicCache');
+    } catch (_) {}
   }
 
   @override
@@ -381,6 +507,9 @@ class NativeAndroidAudioPlayerService implements VyroAudioPlayerService {
     }
     if (!_remoteCommandController.isClosed) {
       _remoteCommandController.close();
+    }
+    if (!_errorController.isClosed) {
+      _errorController.close();
     }
   }
 }

@@ -10,11 +10,13 @@ import '../../../../core/services/storage_service.dart';
 import '../../../../core/theme/vyro_colors.dart';
 import '../../../../core/theme/vyro_dimensions.dart';
 import '../../../../core/theme/vyro_typography.dart';
+import '../../../../core/utils/formatters.dart';
 import '../../../../shared/widgets/vyro_card.dart';
 import '../../../../shared/widgets/vyro_logo.dart';
 import '../../../downloader/data/models/download_task.dart';
 import '../../../downloader/presentation/bloc/download_bloc.dart';
 import '../../../downloader/presentation/bloc/download_event.dart';
+import '../../../music_player/presentation/bloc/music_player_cubit.dart';
 
 /// Full-page settings screen opened from the top gear icon in VYRO.
 class SettingsScreen extends StatelessWidget {
@@ -86,6 +88,9 @@ class _SettingsTabState extends State<SettingsTab> {
   String? _shazamApiKey;
   String? _shazamProxyUrl;
 
+  late StreamingAudioQuality _streamingQuality;
+  late int _musicCacheLimitMb;
+
   String? _audioPlayerName;
   String? _videoPlayerName;
 
@@ -96,7 +101,7 @@ class _SettingsTabState extends State<SettingsTab> {
 
   bool _storagePermissionGranted = false;
   bool _batteryOptimizationIgnored = false;
-  String _appVersion = '2.4.1+23';
+  String _appVersion = '3.0.0+24';
 
   @override
   void initState() {
@@ -142,6 +147,138 @@ class _SettingsTabState extends State<SettingsTab> {
     _shazamProvider = s.getShazamProvider();
     _shazamApiKey = s.getEffectiveShazamApiKey();
     _shazamProxyUrl = s.getShazamProxyUrl();
+    _streamingQuality = s.getStreamingQuality();
+    _musicCacheLimitMb = s.getMusicCacheLimitMb();
+  }
+
+  MusicPlayerCubit? _tryReadPlayerCubit() {
+    try {
+      return context.read<MusicPlayerCubit>();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _pickStreamingQuality() async {
+    final tokens = VyroThemeTokens.of(context);
+    final selected = await showDialog<StreamingAudioQuality>(
+      context: context,
+      builder: (ctx) => SimpleDialog(
+        backgroundColor: tokens.surface,
+        title: Text(
+          'Calidad de streaming YT Music',
+          style: VyroTypography.headingSmall.copyWith(color: tokens.textPrimary),
+        ),
+        children: StreamingAudioQuality.values.map((q) {
+          final isSelected = q == _streamingQuality;
+          return ListTile(
+            leading: Icon(
+              isSelected
+                  ? Icons.radio_button_checked_rounded
+                  : Icons.radio_button_off_rounded,
+              color: isSelected ? tokens.primary : tokens.textSecondary,
+            ),
+            title: Text(
+              q.label,
+              style: VyroTypography.bodyMedium.copyWith(
+                color: isSelected ? tokens.primary : tokens.textPrimary,
+                fontWeight: isSelected ? FontWeight.w600 : FontWeight.w400,
+              ),
+            ),
+            onTap: () => Navigator.of(ctx).pop(q),
+          );
+        }).toList(),
+      ),
+    );
+    if (selected != null) {
+      await SettingsService.instance.setStreamingQuality(selected);
+    }
+  }
+
+  Future<void> _pickMusicCacheLimit() async {
+    final tokens = VyroThemeTokens.of(context);
+    const options = [250, 500, 1024, 2048];
+    final selected = await showDialog<int>(
+      context: context,
+      builder: (ctx) => SimpleDialog(
+        backgroundColor: tokens.surface,
+        title: Text(
+          'Límite de caché offline',
+          style: VyroTypography.headingSmall.copyWith(color: tokens.textPrimary),
+        ),
+        children: options.map((mb) {
+          final isSelected = mb == _musicCacheLimitMb;
+          final label = mb >= 1024 ? '${mb ~/ 1024} GB' : '$mb MB';
+          return ListTile(
+            leading: Icon(
+              isSelected
+                  ? Icons.radio_button_checked_rounded
+                  : Icons.radio_button_off_rounded,
+              color: isSelected ? tokens.primary : tokens.textSecondary,
+            ),
+            title: Text(
+              label,
+              style: VyroTypography.bodyMedium.copyWith(
+                color: isSelected ? tokens.primary : tokens.textPrimary,
+                fontWeight: isSelected ? FontWeight.w600 : FontWeight.w400,
+              ),
+            ),
+            onTap: () => Navigator.of(ctx).pop(mb),
+          );
+        }).toList(),
+      ),
+    );
+    if (selected != null) {
+      final cubit = _tryReadPlayerCubit();
+      if (cubit != null) {
+        await cubit.setCacheLimitMb(selected);
+      } else {
+        await SettingsService.instance.setMusicCacheLimitMb(selected);
+      }
+    }
+  }
+
+  Future<void> _confirmClearMusicCache() async {
+    final tokens = VyroThemeTokens.of(context);
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: tokens.surface,
+        title: Text(
+          'Vaciar caché offline',
+          style: VyroTypography.headingSmall.copyWith(color: tokens.textPrimary),
+        ),
+        content: Text(
+          'Se eliminará la música guardada automáticamente al reproducir en streaming. Tus descargas permanentes no se tocarán.',
+          style: VyroTypography.bodyMedium.copyWith(color: tokens.textSecondary),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancelar'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: Text('Vaciar', style: TextStyle(color: tokens.error)),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true) {
+      final cubit = _tryReadPlayerCubit();
+      if (cubit != null) {
+        await cubit.clearMusicCache();
+      } else {
+        await SettingsService.instance.clearCachedYtMusicTracks();
+      }
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Caché de música offline limpiada'),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    }
   }
 
   Future<void> _loadPathsAndSystemStatus() async {
@@ -1193,6 +1330,99 @@ class _SettingsTabState extends State<SettingsTab> {
                     ),
                 ],
               ],
+            ),
+          ),
+
+          const SizedBox(height: VyroDimensions.space6),
+
+          // ── Offline Music Cache & Streaming ─────────────────────────────────
+          const _SectionHeader(label: 'Música Offline y Caché'),
+          const SizedBox(height: VyroDimensions.space2),
+          VyroCard(
+            child: Builder(
+              builder: (ctx) {
+                final playerCubit = _tryReadPlayerCubit();
+                final cacheBytes = playerCubit?.state.cacheSizeBytes ?? 0;
+                final cacheCount = playerCubit?.state.cachedTrackCount ?? 0;
+                final limitLabel = _musicCacheLimitMb >= 1024
+                    ? '${_musicCacheLimitMb ~/ 1024} GB'
+                    : '$_musicCacheLimitMb MB';
+                return Column(
+                  children: [
+                    ListTile(
+                      contentPadding: const EdgeInsets.symmetric(
+                          horizontal: VyroDimensions.space4, vertical: 4),
+                      leading: _IconBadge(
+                        icon: Icons.wifi_tethering_rounded,
+                        color: tokens.primary,
+                      ),
+                      title: Text(
+                        'Calidad de streaming',
+                        style: VyroTypography.label
+                            .copyWith(color: tokens.textPrimary),
+                      ),
+                      subtitle: Text(
+                        _streamingQuality.label,
+                        style: VyroTypography.bodySmall
+                            .copyWith(color: tokens.textSecondary),
+                      ),
+                      trailing: Icon(
+                        Icons.chevron_right_rounded,
+                        size: VyroDimensions.smallIconSize,
+                        color: tokens.textSecondary,
+                      ),
+                      onTap: _pickStreamingQuality,
+                    ),
+                    Divider(height: 1, indent: 58, color: tokens.border),
+                    ListTile(
+                      contentPadding: const EdgeInsets.symmetric(
+                          horizontal: VyroDimensions.space4, vertical: 4),
+                      leading: _IconBadge(
+                        icon: Icons.offline_pin_outlined,
+                        color: tokens.primary,
+                      ),
+                      title: Text(
+                        'Límite de caché automática',
+                        style: VyroTypography.label
+                            .copyWith(color: tokens.textPrimary),
+                      ),
+                      subtitle: Text(
+                        playerCubit != null
+                            ? '$cacheCount canciones · ${Formatters.formatBytes(cacheBytes)} de $limitLabel'
+                            : 'Máximo $limitLabel',
+                        style: VyroTypography.bodySmall
+                            .copyWith(color: tokens.textSecondary),
+                      ),
+                      trailing: Icon(
+                        Icons.chevron_right_rounded,
+                        size: VyroDimensions.smallIconSize,
+                        color: tokens.textSecondary,
+                      ),
+                      onTap: _pickMusicCacheLimit,
+                    ),
+                    Divider(height: 1, indent: 58, color: tokens.border),
+                    ListTile(
+                      contentPadding: const EdgeInsets.symmetric(
+                          horizontal: VyroDimensions.space4, vertical: 4),
+                      leading: _IconBadge(
+                        icon: Icons.delete_sweep_outlined,
+                        color: tokens.error,
+                      ),
+                      title: Text(
+                        'Vaciar caché offline',
+                        style: VyroTypography.label
+                            .copyWith(color: tokens.textPrimary),
+                      ),
+                      subtitle: Text(
+                        'No borra tus canciones descargadas permanentemente',
+                        style: VyroTypography.bodySmall
+                            .copyWith(color: tokens.textSecondary),
+                      ),
+                      onTap: _confirmClearMusicCache,
+                    ),
+                  ],
+                );
+              },
             ),
           ),
 

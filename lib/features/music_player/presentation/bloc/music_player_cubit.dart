@@ -2,10 +2,17 @@ import 'dart:async';
 import 'dart:math';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import '../../../../core/services/settings_service.dart';
+import '../../../downloader/data/datasources/youtube_extractor.dart';
 import '../../../downloader/data/models/download_task.dart';
 import '../../data/datasources/vyro_audio_player_service.dart';
+import '../../data/datasources/yt_music_service.dart';
 import '../../data/models/vyro_audio_track.dart';
 import 'music_player_state.dart';
+
+typedef PlaybackStreamResolver = Future<PlaybackStreamInfo> Function(
+  String videoId,
+  StreamingAudioQuality quality,
+);
 
 /// Curated audiophile Equalizer presets normalized in decibels [-6 dB .. +6 dB]
 /// and scaled proportionally onto the Android device's actual Equalizer band count & range.
@@ -70,20 +77,30 @@ const List<VyroEqPreset> kVyroEqualizerPresets = [
 
 class MusicPlayerCubit extends Cubit<MusicPlayerState> {
   final VyroAudioPlayerService _playerService;
+  final YtMusicService _ytMusicService;
+  final PlaybackStreamResolver? streamResolver;
+  YoutubeExtractor? _ownedExtractor;
   final Random _random = Random();
   StreamSubscription<NativePlayerStateEvent>? _stateSub;
   StreamSubscription<String>? _remoteSub;
+  StreamSubscription<String>? _errorSub;
   Timer? _sleepTimer;
   Timer? _eqPersistTimer;
+  Timer? _cacheRefreshTimer;
   bool _isSeeking = false;
+  int _playGeneration = 0;
 
   MusicPlayerCubit({
     VyroAudioPlayerService? playerService,
+    YtMusicService? ytMusicService,
+    this.streamResolver,
   })  : _playerService = playerService ?? NativeAndroidAudioPlayerService(),
+        _ytMusicService = ytMusicService ?? YtMusicService(),
         super(
           MusicPlayerState(
             favoritePaths: SettingsService.instance.getFavoriteTrackPaths().toSet(),
             recentPaths: SettingsService.instance.getRecentTrackPaths(),
+            cacheLimitMb: SettingsService.instance.getMusicCacheLimitMb(),
             playbackSpeed: SettingsService.instance.getPlaybackSpeed(),
             equalizerEnabled: SettingsService.instance.getEqualizerEnabled(),
             equalizerPresetName: SettingsService.instance.getEqualizerPreset(),
@@ -96,7 +113,28 @@ class MusicPlayerCubit extends Cubit<MusicPlayerState> {
         ) {
     _stateSub = _playerService.stateStream.listen(_onNativeStateChanged);
     _remoteSub = _playerService.remoteCommandStream.listen(_onRemoteCommand);
+    _errorSub = _playerService.errorStream.listen(_onNativePlayerError);
     unawaited(_syncPersistedAudioEffectsToEngine());
+    unawaited(_syncCacheLimitOnStart());
+  }
+
+  Future<void> _syncCacheLimitOnStart() async {
+    try {
+      final limit = SettingsService.instance.getMusicCacheLimitMb();
+      await _playerService.setMusicCacheLimitMb(limit);
+      await refreshCacheStats();
+    } catch (_) {}
+  }
+
+  void _onNativePlayerError(String message) {
+    if (isClosed) return;
+    emit(
+      state.copyWith(
+        isPlaying: false,
+        isBuffering: false,
+        errorMessage: message,
+      ),
+    );
   }
 
   void _onRemoteCommand(String cmd) {
@@ -153,6 +191,7 @@ class MusicPlayerCubit extends Cubit<MusicPlayerState> {
     emit(
       state.copyWith(
         isPlaying: event.isPlaying,
+        isBuffering: event.isBuffering,
         position: event.position,
         duration: event.duration > Duration.zero
             ? event.duration
@@ -200,21 +239,68 @@ class MusicPlayerCubit extends Cubit<MusicPlayerState> {
   }) async {
     emit(state.copyWith(isScanning: true, clearError: true));
     try {
-      final tracks = await LocalAudioLibraryScanner.loadLibrary(
+      final localTracks = await LocalAudioLibraryScanner.loadLibrary(
         playerService: _playerService,
         completedAudioTasks: completedAudioTasks,
       );
+      final cachedIds = await _playerService.getCachedVideoIds();
+      final cacheStats = await _playerService.getMusicCacheStats();
       if (isClosed) return;
+
+      final cachedIdSet = cachedIds.toSet();
+      final cachedMeta = SettingsService.instance.getCachedYtMusicTracks();
+      final cachedTracks = <VyroAudioTrack>[];
+      for (final vid in cachedIds) {
+        final rawMap = cachedMeta[vid];
+        if (rawMap != null) {
+          cachedTracks.add(
+            VyroAudioTrack.fromJsonMap(rawMap).copyWith(
+              videoId: vid,
+              isOnlineTrack: true,
+              isCachedOffline: true,
+            ),
+          );
+        } else {
+          cachedTracks.add(
+            VyroAudioTrack(
+              path: 'ytm://$vid',
+              videoId: vid,
+              title: 'Pista en caché ($vid)',
+              isOnlineTrack: true,
+              isCachedOffline: true,
+            ),
+          );
+        }
+      }
+
+      final combined = <VyroAudioTrack>[
+        ...localTracks,
+        ...cachedTracks.where(
+          (ct) => !localTracks.any((lt) => lt.path == ct.path),
+        ),
+      ]..sort((a, b) => b.modifiedMs.compareTo(a.modifiedMs));
+
+      final syncedExplore = state.exploreTracks
+          .map(
+            (t) => t.copyWith(
+              isCachedOffline: cachedIdSet.contains(t.effectiveVideoId),
+            ),
+          )
+          .toList();
 
       final favs = SettingsService.instance.getFavoriteTrackPaths().toSet();
       final recents = SettingsService.instance.getRecentTrackPaths();
-      final updatedQueue = state.queue.isEmpty ? tracks : state.queue;
+      final updatedQueue = state.queue.isEmpty ? combined : state.queue;
       emit(
         state.copyWith(
-          libraryTracks: tracks,
+          libraryTracks: combined,
+          exploreTracks: syncedExplore,
           queue: updatedQueue,
           favoritePaths: favs,
           recentPaths: recents,
+          cacheSizeBytes: cacheStats.sizeBytes,
+          cacheLimitMb: cacheStats.limitMb,
+          cachedTrackCount: cacheStats.count,
           isScanning: false,
         ),
       );
@@ -229,15 +315,138 @@ class MusicPlayerCubit extends Cubit<MusicPlayerState> {
     }
   }
 
+  Future<void> refreshCacheStats() async {
+    try {
+      final stats = await _playerService.getMusicCacheStats();
+      final cachedIds = (await _playerService.getCachedVideoIds()).toSet();
+      if (isClosed) return;
+      final syncedExplore = state.exploreTracks
+          .map(
+            (t) => t.copyWith(
+              isCachedOffline: cachedIds.contains(t.effectiveVideoId),
+            ),
+          )
+          .toList();
+      final syncedLibrary = state.libraryTracks.map((t) {
+        if (!t.isStreamTrack) return t;
+        return t.copyWith(
+          isCachedOffline: cachedIds.contains(t.effectiveVideoId),
+        );
+      }).toList();
+      emit(
+        state.copyWith(
+          cacheSizeBytes: stats.sizeBytes,
+          cacheLimitMb: stats.limitMb,
+          cachedTrackCount: stats.count,
+          exploreTracks: syncedExplore,
+          libraryTracks: syncedLibrary,
+        ),
+      );
+    } catch (_) {}
+  }
+
+  Future<void> setCacheLimitMb(int limitMb) async {
+    final clamped = limitMb.clamp(100, 4096);
+    await SettingsService.instance.setMusicCacheLimitMb(clamped);
+    await _playerService.setMusicCacheLimitMb(clamped);
+    await refreshCacheStats();
+  }
+
+  Future<void> clearMusicCache() async {
+    await _playerService.clearMusicCache();
+    await SettingsService.instance.clearCachedYtMusicTracks();
+    if (isClosed) return;
+    final remainingLocal =
+        state.libraryTracks.where((t) => !t.isStreamTrack).toList();
+    final updatedQueue =
+        state.queue.where((t) => !t.isStreamTrack).toList();
+    final currentRemoved = state.currentTrack?.isStreamTrack ?? false;
+    emit(
+      state.copyWith(
+        libraryTracks: remainingLocal,
+        exploreTracks: state.exploreTracks
+            .map((t) => t.copyWith(isCachedOffline: false))
+            .toList(),
+        queue: updatedQueue,
+        currentIndex: currentRemoved ? -1 : state.currentIndex,
+        isPlaying: currentRemoved ? false : state.isPlaying,
+        isBuffering: false,
+        position: currentRemoved ? Duration.zero : state.position,
+        cacheSizeBytes: 0,
+        cachedTrackCount: 0,
+      ),
+    );
+  }
+
+  Future<void> searchOnlineMusic(
+    String query, {
+    String? categoryId,
+  }) async {
+    final trimmed = query.trim();
+    if (trimmed.isEmpty) {
+      emit(
+        state.copyWith(
+          exploreQuery: '',
+          isSearchingOnline: false,
+          clearError: true,
+        ),
+      );
+      return;
+    }
+
+    emit(
+      state.copyWith(
+        exploreQuery: trimmed,
+        activeCategoryId: categoryId ?? state.activeCategoryId,
+        isSearchingOnline: true,
+        clearError: true,
+      ),
+    );
+
+    try {
+      final results = await _ytMusicService.searchSongs(trimmed);
+      final cachedIds = (await _playerService.getCachedVideoIds()).toSet();
+      if (isClosed) return;
+      final hydrated = results
+          .map(
+            (t) => t.copyWith(
+              isCachedOffline: cachedIds.contains(t.effectiveVideoId),
+            ),
+          )
+          .toList();
+      emit(
+        state.copyWith(
+          exploreTracks: hydrated,
+          isSearchingOnline: false,
+        ),
+      );
+    } catch (e) {
+      if (isClosed) return;
+      emit(
+        state.copyWith(
+          isSearchingOnline: false,
+          errorMessage: 'Error buscando en YT Music: $e',
+        ),
+      );
+    }
+  }
+
+  Future<void> loadExploreCategory(YtMusicCategory category) async {
+    await searchOnlineMusic(category.searchQuery, categoryId: category.id);
+  }
+
   Future<void> playTrack(
     VyroAudioTrack track, {
     List<VyroAudioTrack>? queue,
   }) async {
-    final targetQueue =
-        (queue != null && queue.isNotEmpty) ? queue : state.libraryTracks;
-    final workingQueue = targetQueue.any((t) => t.path == track.path)
-        ? targetQueue
-        : [track, ...targetQueue];
+    final baseQueue = (queue != null && queue.isNotEmpty)
+        ? queue
+        : (track.isStreamTrack && state.exploreTracks.any((t) => t.path == track.path))
+            ? state.exploreTracks
+            : state.libraryTracks;
+    final workingQueue = baseQueue.any((t) => t.path == track.path)
+        ? List<VyroAudioTrack>.from(baseQueue)
+        : <VyroAudioTrack>[track, ...baseQueue];
     final idx = workingQueue.indexWhere((t) => t.path == track.path);
     if (idx < 0) return;
 
@@ -249,11 +458,115 @@ class MusicPlayerCubit extends Cubit<MusicPlayerState> {
       ),
     );
     await _startTrackAt(idx);
+
+    if (track.isStreamTrack && workingQueue.length <= 2) {
+      final vid = track.effectiveVideoId;
+      if (vid != null && vid.isNotEmpty) {
+        unawaited(_appendUpNextRadio(vid));
+      }
+    }
+  }
+
+  Future<void> _appendUpNextRadio(String seedVideoId) async {
+    try {
+      final suggestions = await _ytMusicService.getUpNext(seedVideoId);
+      if (isClosed || suggestions.isEmpty) return;
+      if (state.currentTrack?.effectiveVideoId != seedVideoId) return;
+
+      final existingPaths = state.queue.map((t) => t.path).toSet();
+      final cachedIds = (await _playerService.getCachedVideoIds()).toSet();
+      final additions = suggestions
+          .where((s) => !existingPaths.contains(s.path))
+          .map(
+            (s) => s.copyWith(
+              isCachedOffline: cachedIds.contains(s.effectiveVideoId),
+            ),
+          )
+          .toList();
+      if (additions.isEmpty || isClosed) return;
+
+      emit(state.copyWith(queue: [...state.queue, ...additions]));
+    } catch (_) {}
+  }
+
+  void addToQueue(VyroAudioTrack track) {
+    final existingIdx = state.queue.indexWhere((t) => t.path == track.path);
+    if (existingIdx >= 0) return;
+    emit(state.copyWith(queue: [...state.queue, track]));
+  }
+
+  void playNextInQueue(VyroAudioTrack track) {
+    final nextQueue = List<VyroAudioTrack>.from(state.queue);
+    final existingIdx = nextQueue.indexWhere((t) => t.path == track.path);
+    if (existingIdx == state.currentIndex && existingIdx >= 0) return;
+
+    var adjustedCurrent = state.currentIndex;
+    if (existingIdx >= 0) {
+      nextQueue.removeAt(existingIdx);
+      if (existingIdx < adjustedCurrent) {
+        adjustedCurrent--;
+      }
+    }
+
+    final insertAt = (adjustedCurrent >= 0 && adjustedCurrent < nextQueue.length)
+        ? adjustedCurrent + 1
+        : nextQueue.length;
+    nextQueue.insert(insertAt, track);
+    emit(state.copyWith(queue: nextQueue, currentIndex: adjustedCurrent));
+  }
+
+  Future<void> playQueueIndex(int index) async {
+    if (index < 0 || index >= state.queue.length) return;
+    await _startTrackAt(index);
+  }
+
+  Future<void> removeFromQueue(int index) async {
+    if (index < 0 || index >= state.queue.length) return;
+    if (index == state.currentIndex) {
+      final nextQueue = List<VyroAudioTrack>.from(state.queue)..removeAt(index);
+      if (nextQueue.isEmpty) {
+        await stop();
+        if (!isClosed) emit(state.copyWith(queue: const [], currentIndex: -1));
+        return;
+      }
+      final nextIdx = index.clamp(0, nextQueue.length - 1);
+      emit(state.copyWith(queue: nextQueue, currentIndex: nextIdx));
+      await _startTrackAt(nextIdx);
+      return;
+    }
+
+    final nextQueue = List<VyroAudioTrack>.from(state.queue)..removeAt(index);
+    final newCurrent =
+        index < state.currentIndex ? state.currentIndex - 1 : state.currentIndex;
+    emit(state.copyWith(queue: nextQueue, currentIndex: newCurrent));
+  }
+
+  Future<PlaybackStreamInfo> _resolveStreamInfo(String videoId) {
+    final quality = SettingsService.instance.getStreamingQuality();
+    final customResolver = streamResolver;
+    if (customResolver != null) {
+      return customResolver(videoId, quality);
+    }
+    _ownedExtractor ??= YoutubeExtractor();
+    return _ownedExtractor!.resolveAudioStreamForPlayback(
+      videoId,
+      quality: quality,
+    );
+  }
+
+  void _scheduleCacheStatsRefresh() {
+    _cacheRefreshTimer?.cancel();
+    _cacheRefreshTimer = Timer(const Duration(seconds: 3), () {
+      if (!isClosed) {
+        unawaited(refreshCacheStats());
+      }
+    });
   }
 
   Future<void> _startTrackAt(int index) async {
     if (index < 0 || index >= state.queue.length) return;
     final track = state.queue[index];
+    final generation = ++_playGeneration;
 
     try {
       emit(
@@ -262,25 +575,88 @@ class MusicPlayerCubit extends Cubit<MusicPlayerState> {
           position: Duration.zero,
           duration: track.duration,
           isPlaying: true,
+          isBuffering: track.isStreamTrack && !track.isCachedOffline,
           clearError: true,
         ),
       );
-      final nativeState = await _playerService.playFile(
-        track.path,
-        title: track.title,
-        artist: track.displayArtist,
-        album: track.album,
-        artworkPath: track.artworkPath,
-        durationMs: track.durationMs,
-      );
+
+      late final NativePlayerStateEvent nativeState;
+      if (track.isStreamTrack) {
+        final vid = track.effectiveVideoId;
+        if (vid == null || vid.isEmpty) {
+          throw Exception('ID de canción no válido');
+        }
+        final cachedIds = await _playerService.getCachedVideoIds();
+        if (isClosed || generation != _playGeneration) return;
+
+        final isCached = cachedIds.contains(vid);
+        if (isCached) {
+          try {
+            nativeState = await _playerService.playStream(
+              videoId: vid,
+              streamUrl: null,
+              title: track.title,
+              artist: track.displayArtist,
+              album: track.album,
+              thumbnailUrl: track.thumbnailUrl,
+              durationMs: track.durationMs,
+            );
+          } catch (_) {
+            final info = await _resolveStreamInfo(vid);
+            if (isClosed || generation != _playGeneration) return;
+            nativeState = await _playerService.playStream(
+              videoId: vid,
+              streamUrl: info.streamUrl,
+              userAgent: info.userAgent,
+              title: track.title,
+              artist: track.displayArtist,
+              album: track.album,
+              thumbnailUrl: track.thumbnailUrl,
+              durationMs: track.durationMs,
+            );
+          }
+        } else {
+          final info = await _resolveStreamInfo(vid);
+          if (isClosed || generation != _playGeneration) return;
+          nativeState = await _playerService.playStream(
+            videoId: vid,
+            streamUrl: info.streamUrl,
+            userAgent: info.userAgent,
+            title: track.title,
+            artist: track.displayArtist,
+            album: track.album,
+            thumbnailUrl: track.thumbnailUrl,
+            durationMs: track.durationMs,
+          );
+        }
+
+        await SettingsService.instance.saveCachedYtMusicTrack(
+          vid,
+          track.toJsonMap(),
+        );
+        _scheduleCacheStatsRefresh();
+      } else {
+        nativeState = await _playerService.playFile(
+          track.path,
+          title: track.title,
+          artist: track.displayArtist,
+          album: track.album,
+          artworkPath: track.artworkPath,
+          durationMs: track.durationMs,
+        );
+      }
+
+      if (isClosed || generation != _playGeneration) return;
+
       final eqInfo = await _playerService.getEqualizerInfo();
       await SettingsService.instance.recordRecentTrackPath(track.path);
-      if (isClosed) return;
+      if (isClosed || generation != _playGeneration) return;
 
       emit(
         state.copyWith(
           currentIndex: index,
           isPlaying: nativeState.isPlaying,
+          isBuffering: nativeState.isBuffering,
           position: nativeState.position,
           duration: nativeState.duration > Duration.zero
               ? nativeState.duration
@@ -292,10 +668,11 @@ class MusicPlayerCubit extends Cubit<MusicPlayerState> {
         ),
       );
     } catch (e) {
-      if (isClosed) return;
+      if (isClosed || generation != _playGeneration) return;
       emit(
         state.copyWith(
           isPlaying: false,
+          isBuffering: false,
           errorMessage: 'Error al reproducir "${track.title}": $e',
         ),
       );
@@ -619,8 +996,11 @@ class MusicPlayerCubit extends Cubit<MusicPlayerState> {
   Future<void> close() {
     _sleepTimer?.cancel();
     _eqPersistTimer?.cancel();
+    _cacheRefreshTimer?.cancel();
     _stateSub?.cancel();
     _remoteSub?.cancel();
+    _errorSub?.cancel();
+    _ownedExtractor?.close();
     _playerService.dispose();
     return super.close();
   }

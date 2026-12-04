@@ -1,31 +1,39 @@
 import 'dart:io';
-import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
-import 'package:share_plus/share_plus.dart';
+import '../../../../core/services/settings_service.dart';
 import '../../../../core/theme/vyro_colors.dart';
 import '../../../../core/theme/vyro_dimensions.dart';
 import '../../../../core/theme/vyro_typography.dart';
 import '../../../../core/utils/formatters.dart';
 import '../../../../shared/widgets/vyro_button.dart';
 import '../../../downloader/data/models/download_task.dart';
+import '../../../downloader/data/models/media_metadata.dart';
 import '../../../downloader/presentation/bloc/download_bloc.dart';
+import '../../../downloader/presentation/bloc/download_event.dart';
 import '../../../downloader/presentation/bloc/download_state.dart';
+import '../../data/datasources/yt_music_service.dart';
 import '../../data/models/vyro_audio_track.dart';
 import '../bloc/music_player_cubit.dart';
 import '../bloc/music_player_state.dart';
 import '../widgets/vyro_equalizer_sheet.dart';
+import 'vyro_now_playing_screen.dart';
 
 enum _MusicSubTab {
-  player,
-  songs,
+  explore,
+  offline,
   favorites,
   recents,
 }
 
-/// VYRO Music Tab — clean Música header (with Equalizer + Refresh), unclipped
-/// 4-tab bar, and full-featured internal player (artwork, slider, speed,
-/// sleep timer, equalizer, queue, share, and track info).
+enum _OfflineFilter {
+  all,
+  saved,
+  cached,
+}
+
+/// VYRO Music Hub — decouples discovery/streaming + offline cache/library from
+/// the standalone [VyroNowPlayingScreen] player.
 class MusicTab extends StatefulWidget {
   final VoidCallback onGoToDownloads;
   final VoidCallback onListenMusic;
@@ -41,23 +49,29 @@ class MusicTab extends StatefulWidget {
 }
 
 class _MusicTabState extends State<MusicTab> {
-  _MusicSubTab _subTab = _MusicSubTab.player;
-  final TextEditingController _searchController = TextEditingController();
-  String _query = '';
+  _MusicSubTab _subTab = _MusicSubTab.explore;
+  _OfflineFilter _offlineFilter = _OfflineFilter.all;
+  final TextEditingController _onlineSearchController = TextEditingController();
+  final TextEditingController _localSearchController = TextEditingController();
+  String _localQuery = '';
 
   @override
   void dispose() {
-    _searchController.dispose();
+    _onlineSearchController.dispose();
+    _localSearchController.dispose();
     super.dispose();
   }
 
   void _refreshLibrary() {
-    final completedAudio = context
-        .read<DownloadBloc>()
-        .state
-        .completedTasks
-        .where((t) => t.mediaType == MediaType.audio)
-        .toList();
+    List<DownloadTask> completedAudio = const [];
+    try {
+      completedAudio = context
+          .read<DownloadBloc>()
+          .state
+          .completedTasks
+          .where((t) => t.mediaType == MediaType.audio)
+          .toList();
+    } catch (_) {}
     context.read<MusicPlayerCubit>().refreshLibrary(
           completedAudioTasks: completedAudio,
         );
@@ -69,9 +83,144 @@ class _MusicTabState extends State<MusicTab> {
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (_) => BlocProvider.value(
+      builder: (_) => BlocProvider<MusicPlayerCubit>.value(
         value: cubit,
         child: const VyroEqualizerSheet(),
+      ),
+    );
+  }
+
+  void _submitOnlineSearch([String? overrideQuery]) {
+    final q = (overrideQuery ?? _onlineSearchController.text).trim();
+    if (q.isEmpty) return;
+    FocusScope.of(context).unfocus();
+    context.read<MusicPlayerCubit>().searchOnlineMusic(q);
+  }
+
+  void _downloadTrackPermanently(
+    BuildContext context,
+    VyroAudioTrack track,
+  ) {
+    final url = track.shareableUrl;
+    if (url == null) return;
+    try {
+      final downloadBloc = context.read<DownloadBloc>();
+      final format = SettingsService.instance.getAudioFormat();
+      downloadBloc.add(
+        EnqueueDownloadEvent(
+          url: url,
+          mediaType: MediaType.audio,
+          quality: VideoQuality.best,
+          fileExtension: format.extensionName,
+          metadata: MediaMetadata(
+            url: url,
+            title: track.title,
+            author: track.displayArtist,
+            thumbnailUrl: track.thumbnailUrl ?? '',
+            duration: track.duration,
+            platform: 'YouTube Music',
+          ),
+        ),
+      );
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Descargando "${track.title}" (${format.shortLabel}) en Descargas',
+          ),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    } catch (_) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Servicio de descargas no disponible'),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    }
+  }
+
+  void _showTrackContextMenu(
+    BuildContext context,
+    VyroThemeTokens tokens,
+    VyroAudioTrack track,
+  ) {
+    final cubit = context.read<MusicPlayerCubit>();
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: tokens.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                track.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: VyroTypography.headingSmall.copyWith(
+                  color: tokens.textPrimary,
+                ),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                track.displayArtist,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: VyroTypography.bodySmall.copyWith(
+                  color: tokens.textSecondary,
+                ),
+              ),
+              const SizedBox(height: 12),
+              ListTile(
+                leading: Icon(Icons.playlist_play_rounded, color: tokens.primary),
+                title: Text(
+                  'Reproducir siguiente',
+                  style: VyroTypography.label.copyWith(color: tokens.textPrimary),
+                ),
+                onTap: () {
+                  Navigator.of(ctx).pop();
+                  cubit.playNextInQueue(track);
+                },
+              ),
+              ListTile(
+                leading: Icon(Icons.queue_music_rounded, color: tokens.textPrimary),
+                title: Text(
+                  'Añadir a la cola',
+                  style: VyroTypography.label.copyWith(color: tokens.textPrimary),
+                ),
+                onTap: () {
+                  Navigator.of(ctx).pop();
+                  cubit.addToQueue(track);
+                },
+              ),
+              if (track.isStreamTrack && track.shareableUrl != null)
+                ListTile(
+                  leading: Icon(Icons.download_rounded, color: tokens.primary),
+                  title: Text(
+                    'Descargar permanentemente',
+                    style:
+                        VyroTypography.label.copyWith(color: tokens.textPrimary),
+                  ),
+                  subtitle: Text(
+                    'Guardar archivo permanente en tu almacenamiento',
+                    style: VyroTypography.bodySmall.copyWith(
+                      color: tokens.textSecondary,
+                    ),
+                  ),
+                  onTap: () {
+                    Navigator.of(ctx).pop();
+                    _downloadTrackPermanently(context, track);
+                  },
+                ),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -94,26 +243,27 @@ class _MusicTabState extends State<MusicTab> {
       child: BlocBuilder<MusicPlayerCubit, MusicPlayerState>(
         buildWhen: (prev, curr) =>
             prev.libraryTracks != curr.libraryTracks ||
+            prev.exploreTracks != curr.exploreTracks ||
+            prev.exploreQuery != curr.exploreQuery ||
+            prev.activeCategoryId != curr.activeCategoryId ||
+            prev.isSearchingOnline != curr.isSearchingOnline ||
+            prev.cacheSizeBytes != curr.cacheSizeBytes ||
+            prev.cacheLimitMb != curr.cacheLimitMb ||
+            prev.cachedTrackCount != curr.cachedTrackCount ||
             prev.currentIndex != curr.currentIndex ||
             prev.queue != curr.queue ||
             prev.isPlaying != curr.isPlaying ||
-            prev.shuffleEnabled != curr.shuffleEnabled ||
-            prev.repeatMode != curr.repeatMode ||
             prev.favoritePaths != curr.favoritePaths ||
             prev.recentPaths != curr.recentPaths ||
             prev.isScanning != curr.isScanning ||
             prev.errorMessage != curr.errorMessage ||
-            prev.playbackSpeed != curr.playbackSpeed ||
-            prev.sleepTimerRemainingSeconds !=
-                curr.sleepTimerRemainingSeconds ||
-            prev.sleepAfterCurrentTrack != curr.sleepAfterCurrentTrack ||
             prev.equalizerEnabled != curr.equalizerEnabled,
         builder: (context, playerState) {
           final hasActiveTrack = playerState.currentTrack != null;
 
           return Column(
             children: [
-              // Top header matching Descargas & Biblioteca
+              // Header
               Padding(
                 padding: const EdgeInsets.fromLTRB(20, 12, 12, 10),
                 child: Row(
@@ -126,6 +276,42 @@ class _MusicTabState extends State<MusicTab> {
                         ),
                       ),
                     ),
+                    if (hasActiveTrack)
+                      InkWell(
+                        onTap: () => VyroNowPlayingScreen.open(context),
+                        borderRadius: VyroDimensions.radiusFull,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 6,
+                          ),
+                          decoration: BoxDecoration(
+                            color: tokens.primary.withValues(alpha: 0.14),
+                            borderRadius: VyroDimensions.radiusFull,
+                            border: Border.all(
+                              color: tokens.primary.withValues(alpha: 0.35),
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.graphic_eq_rounded,
+                                size: 15,
+                                color: tokens.primary,
+                              ),
+                              const SizedBox(width: 5),
+                              Text(
+                                'Reproductor',
+                                style: VyroTypography.metricSmall.copyWith(
+                                  color: tokens.primary,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
                     IconButton(
                       onPressed: () => _openEqualizer(context),
                       tooltip: 'Ecualizador',
@@ -153,34 +339,36 @@ class _MusicTabState extends State<MusicTab> {
                           : Icon(
                               Icons.refresh_rounded,
                               color: tokens.textSecondary,
-                              size: 21,
+                              size: 22,
                             ),
                     ),
                   ],
                 ),
               ),
 
-              // Unclipped 4-tab pill bar (equal widths with FittedBox)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(20, 0, 20, 10),
+              // Unclipped 4-tab pill selector
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.symmetric(horizontal: 20),
                 child: Row(
                   children: [
                     _SubTabPill(
-                      label: 'Reproductor',
-                      active: _subTab == _MusicSubTab.player,
+                      label: 'Explorar',
+                      active: _subTab == _MusicSubTab.explore,
                       tokens: tokens,
                       onTap: () =>
-                          setState(() => _subTab = _MusicSubTab.player),
+                          setState(() => _subTab = _MusicSubTab.explore),
                     ),
-                    const SizedBox(width: 6),
+                    const SizedBox(width: 8),
                     _SubTabPill(
-                      label: 'Canciones (${playerState.libraryTracks.length})',
-                      active: _subTab == _MusicSubTab.songs,
+                      label:
+                          'Sin conexión (${playerState.libraryTracks.length})',
+                      active: _subTab == _MusicSubTab.offline,
                       tokens: tokens,
                       onTap: () =>
-                          setState(() => _subTab = _MusicSubTab.songs),
+                          setState(() => _subTab = _MusicSubTab.offline),
                     ),
-                    const SizedBox(width: 6),
+                    const SizedBox(width: 8),
                     _SubTabPill(
                       label: 'Favoritos',
                       active: _subTab == _MusicSubTab.favorites,
@@ -188,7 +376,7 @@ class _MusicTabState extends State<MusicTab> {
                       onTap: () =>
                           setState(() => _subTab = _MusicSubTab.favorites),
                     ),
-                    const SizedBox(width: 6),
+                    const SizedBox(width: 8),
                     _SubTabPill(
                       label: 'Recientes',
                       active: _subTab == _MusicSubTab.recents,
@@ -199,19 +387,20 @@ class _MusicTabState extends State<MusicTab> {
                   ],
                 ),
               ),
+              const SizedBox(height: 12),
 
-              if (playerState.errorMessage != null)
+              if (playerState.errorMessage != null &&
+                  playerState.errorMessage!.isNotEmpty)
                 Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 20),
+                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
                   child: Container(
                     width: double.infinity,
-                    margin: const EdgeInsets.only(bottom: 8),
                     padding: const EdgeInsets.symmetric(
                       horizontal: 12,
                       vertical: 8,
                     ),
                     decoration: BoxDecoration(
-                      color: tokens.error.withValues(alpha: 0.1),
+                      color: tokens.error.withValues(alpha: 0.14),
                       borderRadius: VyroDimensions.radiusSmall,
                       border: Border.all(
                         color: tokens.error.withValues(alpha: 0.35),
@@ -227,15 +416,7 @@ class _MusicTabState extends State<MusicTab> {
                 ),
 
               Expanded(
-                child: _subTab == _MusicSubTab.player
-                    ? (hasActiveTrack
-                        ? _buildNowPlaying(context, tokens, playerState)
-                        : _buildPlayerEmptyOrQueue(
-                            context,
-                            tokens,
-                            playerState,
-                          ))
-                    : _buildTrackListView(context, tokens, playerState),
+                child: _buildSubTabBody(context, tokens, playerState),
               ),
             ],
           );
@@ -244,482 +425,370 @@ class _MusicTabState extends State<MusicTab> {
     );
   }
 
-  Widget _buildNowPlaying(
+  Widget _buildSubTabBody(
     BuildContext context,
     VyroThemeTokens tokens,
     MusicPlayerState state,
   ) {
-    final track = state.currentTrack!;
-    final isFav = state.favoritePaths.contains(track.path);
+    if (_subTab == _MusicSubTab.explore) {
+      return _buildExploreTab(context, tokens, state);
+    }
+    return _buildOfflineAndCollectionsTab(context, tokens, state);
+  }
 
-    final speedLabel = state.playbackSpeed == state.playbackSpeed.roundToDouble()
-        ? '${state.playbackSpeed.toStringAsFixed(0)}.0x'
-        : '${state.playbackSpeed}x';
+  Widget _buildExploreTab(
+    BuildContext context,
+    VyroThemeTokens tokens,
+    MusicPlayerState state,
+  ) {
+    final cubit = context.read<MusicPlayerCubit>();
+    final hasCache = state.cachedTrackCount > 0 || state.cacheSizeBytes > 0;
 
-    final sleepLabel = state.sleepAfterCurrentTrack
-        ? 'Fin pista'
-        : (state.sleepTimerRemainingSeconds != null
-            ? Formatters.formatDuration(
-                Duration(seconds: state.sleepTimerRemainingSeconds!),
-              )
-            : 'Timer');
+    return Column(
+      children: [
+        // YT Music Search Box
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 10),
+          child: TextField(
+            controller: _onlineSearchController,
+            textInputAction: TextInputAction.search,
+            onSubmitted: _submitOnlineSearch,
+            style: VyroTypography.bodyMedium.copyWith(color: tokens.textPrimary),
+            decoration: InputDecoration(
+              hintText: 'Buscar canciones o artistas en YT Music',
+              prefixIcon: Icon(
+                Icons.search_rounded,
+                color: tokens.primary,
+                size: 20,
+              ),
+              suffixIcon: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (_onlineSearchController.text.isNotEmpty)
+                    IconButton(
+                      onPressed: () {
+                        _onlineSearchController.clear();
+                        cubit.searchOnlineMusic('');
+                        setState(() {});
+                      },
+                      icon: Icon(
+                        Icons.close_rounded,
+                        size: 18,
+                        color: tokens.textSecondary,
+                      ),
+                    ),
+                  IconButton(
+                    onPressed: _submitOnlineSearch,
+                    tooltip: 'Buscar',
+                    icon: Icon(
+                      Icons.arrow_forward_rounded,
+                      size: 20,
+                      color: tokens.primary,
+                    ),
+                  ),
+                ],
+              ),
+              isDense: true,
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 14,
+                vertical: 11,
+              ),
+            ),
+            onChanged: (_) => setState(() {}),
+          ),
+        ),
 
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final artworkSize =
-            (constraints.maxWidth - 88).clamp(170.0, 265.0);
-
-        return SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(24, 6, 24, 24),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              // Protagonist Album Artwork
-              Container(
-                width: artworkSize,
-                height: artworkSize,
-                decoration: BoxDecoration(
-                  color: tokens.surface,
-                  borderRadius: VyroDimensions.radiusExtraLarge,
-                  border: Border.all(color: tokens.border),
+        // Mood / Genre Chips
+        SizedBox(
+          height: 36,
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 20),
+            itemCount: YtMusicService.quickCategories.length,
+            separatorBuilder: (_, _) => const SizedBox(width: 8),
+            itemBuilder: (_, index) {
+              final category = YtMusicService.quickCategories[index];
+              final isSelected = state.exploreTracks.isNotEmpty &&
+                  state.activeCategoryId == category.id;
+              return ActionChip(
+                label: Text(category.label),
+                backgroundColor: isSelected ? tokens.primary : tokens.surface,
+                side: BorderSide(
+                  color: isSelected ? tokens.primary : tokens.border,
                 ),
-                clipBehavior: Clip.antiAlias,
-                child: _buildArtwork(track, tokens, iconSize: 64),
-              ),
-              const SizedBox(height: 20),
+                labelStyle: VyroTypography.bodySmall.copyWith(
+                  color: isSelected ? tokens.onPrimary : tokens.textPrimary,
+                  fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
+                ),
+                onPressed: () {
+                  _onlineSearchController.text = category.searchQuery;
+                  cubit.loadExploreCategory(category);
+                },
+              );
+            },
+          ),
+        ),
+        const SizedBox(height: 10),
 
-              // Title, Artist & Favorite Heart
-              Row(
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          track.title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: VyroTypography.headingMedium.copyWith(
-                            color: tokens.textPrimary,
-                          ),
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          track.displayArtist,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: VyroTypography.bodyMedium.copyWith(
-                            color: tokens.textSecondary,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  IconButton(
-                    onPressed: () => context
-                        .read<MusicPlayerCubit>()
-                        .toggleFavorite(track.path),
-                    tooltip:
-                        isFav ? 'Quitar de favoritos' : 'Añadir a favoritos',
-                    icon: Icon(
-                      isFav
-                          ? Icons.favorite_rounded
-                          : Icons.favorite_border_rounded,
-                      color: isFav ? tokens.primary : tokens.textSecondary,
-                      size: 24,
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 14),
-
-              // Isolated Timeline Slider & Timestamps (updates on 250ms ticks without rebuilding list)
-              _VyroTimelineBar(tokens: tokens),
-              const SizedBox(height: 14),
-
-              // Main Transport Controls
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  IconButton(
-                    onPressed: () =>
-                        context.read<MusicPlayerCubit>().toggleShuffle(),
-                    tooltip: 'Aleatorio',
-                    icon: Icon(
-                      Icons.shuffle_rounded,
-                      color: state.shuffleEnabled
-                          ? tokens.primary
-                          : tokens.textSecondary,
-                      size: 22,
-                    ),
-                  ),
-                  IconButton(
-                    onPressed: () =>
-                        context.read<MusicPlayerCubit>().previousTrack(),
-                    tooltip: 'Anterior',
-                    icon: Icon(
-                      Icons.skip_previous_rounded,
-                      color: tokens.textPrimary,
-                      size: 32,
-                    ),
-                  ),
-                  GestureDetector(
-                    onTap: () =>
-                        context.read<MusicPlayerCubit>().togglePlayPause(),
-                    child: Container(
-                      width: 64,
-                      height: 64,
-                      decoration: BoxDecoration(
-                        color: tokens.primary,
-                        shape: BoxShape.circle,
-                      ),
-                      child: Icon(
-                        state.isPlaying
-                            ? Icons.pause_rounded
-                            : Icons.play_arrow_rounded,
-                        color: tokens.onPrimary,
-                        size: 34,
-                      ),
-                    ),
-                  ),
-                  IconButton(
-                    onPressed: () =>
-                        context.read<MusicPlayerCubit>().nextTrack(),
-                    tooltip: 'Siguiente',
-                    icon: Icon(
-                      Icons.skip_next_rounded,
-                      color: tokens.textPrimary,
-                      size: 32,
-                    ),
-                  ),
-                  IconButton(
-                    onPressed: () =>
-                        context.read<MusicPlayerCubit>().cycleRepeatMode(),
-                    tooltip: 'Repetir',
-                    icon: Icon(
-                      state.repeatMode == VyroRepeatMode.one
-                          ? Icons.repeat_one_rounded
-                          : Icons.repeat_rounded,
-                      color: state.repeatMode != VyroRepeatMode.off
-                          ? tokens.primary
-                          : tokens.textSecondary,
-                      size: 22,
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 18),
-
-              // Secondary Pro Options Row (Speed, Sleep Timer, EQ, Queue, Info/Share)
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+        if (hasCache)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+            child: InkWell(
+              onTap: () => setState(() {
+                _subTab = _MusicSubTab.offline;
+                _offlineFilter = _OfflineFilter.cached;
+              }),
+              borderRadius: VyroDimensions.radiusSmall,
+              child: Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
                 decoration: BoxDecoration(
                   color: tokens.surface,
-                  borderRadius: VyroDimensions.radiusLarge,
+                  borderRadius: VyroDimensions.radiusSmall,
                   border: Border.all(color: tokens.border),
                 ),
                 child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceAround,
                   children: [
-                    _PlayerOptionButton(
-                      icon: Icons.speed_rounded,
-                      label: speedLabel,
-                      active: (state.playbackSpeed - 1.0).abs() > 0.01,
-                      tokens: tokens,
-                      onTap: () => _showSpeedSheet(context, tokens, state),
+                    Icon(
+                      Icons.offline_pin_rounded,
+                      size: 16,
+                      color: tokens.primary,
                     ),
-                    _PlayerOptionButton(
-                      icon: Icons.bedtime_outlined,
-                      label: sleepLabel,
-                      active: state.hasSleepTimerActive,
-                      tokens: tokens,
-                      onTap: () => _showSleepTimerSheet(context, tokens, state),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        '${state.cachedTrackCount} en caché offline · ${Formatters.formatBytes(state.cacheSizeBytes)} / ${state.cacheLimitMb} MB',
+                        style: VyroTypography.bodySmall.copyWith(
+                          color: tokens.textSecondary,
+                        ),
+                      ),
                     ),
-                    _PlayerOptionButton(
-                      icon: Icons.equalizer_rounded,
-                      label: 'EQ',
-                      active: state.equalizerEnabled,
-                      tokens: tokens,
-                      onTap: () => _openEqualizer(context),
-                    ),
-                    _PlayerOptionButton(
-                      icon: Icons.queue_music_rounded,
-                      label: 'Cola',
-                      active: false,
-                      tokens: tokens,
-                      onTap: () => _showQueueSheet(context, tokens, state),
-                    ),
-                    _PlayerOptionButton(
-                      icon: Icons.more_horiz_rounded,
-                      label: 'Más',
-                      active: false,
-                      tokens: tokens,
-                      onTap: () => _showTrackOptionsSheet(context, tokens, track),
+                    Icon(
+                      Icons.chevron_right_rounded,
+                      size: 18,
+                      color: tokens.textSecondary,
                     ),
                   ],
                 ),
               ),
-            ],
+            ),
           ),
-        );
-      },
+
+        Expanded(
+          child: state.isSearchingOnline
+              ? Center(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      CircularProgressIndicator(color: tokens.primary),
+                      const SizedBox(height: 12),
+                      Text(
+                        'Buscando en YouTube Music...',
+                        style: VyroTypography.bodyMedium.copyWith(
+                          color: tokens.textSecondary,
+                        ),
+                      ),
+                    ],
+                  ),
+                )
+              : state.exploreTracks.isEmpty
+                  ? _ExploreWelcomeView(
+                      tokens: tokens,
+                      hasOfflineMusic: state.libraryTracks.isNotEmpty,
+                      onCategoryTap: (cat) {
+                        _onlineSearchController.text = cat.searchQuery;
+                        cubit.loadExploreCategory(cat);
+                      },
+                      onGoOffline: () =>
+                          setState(() => _subTab = _MusicSubTab.offline),
+                      onListenMusic: widget.onListenMusic,
+                    )
+                  : ListView.builder(
+                      padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
+                      itemExtent: 76,
+                      itemCount: state.exploreTracks.length,
+                      itemBuilder: (context, index) {
+                        final track = state.exploreTracks[index];
+                        final isActive =
+                            state.currentTrack?.path == track.path;
+                        return RepaintBoundary(
+                          child: Padding(
+                            padding: const EdgeInsets.only(bottom: 8),
+                            child: _VyroTrackRow(
+                              key: ValueKey('ytm_${track.path}'),
+                              track: track,
+                              isActive: isActive,
+                              isPlaying: isActive && state.isPlaying,
+                              isFavorite:
+                                  state.favoritePaths.contains(track.path),
+                              tokens: tokens,
+                              onTap: () => cubit.playTrack(
+                                track,
+                                queue: state.exploreTracks,
+                              ),
+                              onFavoriteToggle: () =>
+                                  cubit.toggleFavorite(track.path),
+                              onDownloadTap: track.shareableUrl != null
+                                  ? () =>
+                                      _downloadTrackPermanently(context, track)
+                                  : null,
+                              onLongPress: () => _showTrackContextMenu(
+                                context,
+                                tokens,
+                                track,
+                              ),
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+        ),
+      ],
     );
   }
 
-  Widget _buildPlayerEmptyOrQueue(
+  Widget _buildOfflineAndCollectionsTab(
     BuildContext context,
     VyroThemeTokens tokens,
     MusicPlayerState state,
   ) {
-    if (state.libraryTracks.isNotEmpty) {
-      final first = state.libraryTracks.first;
-      return SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(24, 10, 24, 24),
-        child: Column(
-          children: [
-            Container(
-              width: 185,
-              height: 185,
-              decoration: BoxDecoration(
-                color: tokens.surface,
-                borderRadius: VyroDimensions.radiusExtraLarge,
-                border: Border.all(color: tokens.border),
-              ),
-              clipBehavior: Clip.antiAlias,
-              child: _buildArtwork(first, tokens, iconSize: 54),
-            ),
-            const SizedBox(height: 18),
-            Text(
-              'Listo para reproducir',
-              style: VyroTypography.headingSmall.copyWith(
-                color: tokens.textPrimary,
-              ),
-            ),
-            const SizedBox(height: 6),
-            Text(
-              '${state.libraryTracks.length} canciones en tu dispositivo',
-              style: VyroTypography.bodyMedium.copyWith(
-                color: tokens.textSecondary,
-              ),
-            ),
-            const SizedBox(height: 18),
-            Row(
-              children: [
-                Expanded(
-                  child: VyroButton(
-                    label: 'Reproducir todo',
-                    icon: Icons.play_arrow_rounded,
-                    onPressed: () => context.read<MusicPlayerCubit>().playTrack(
-                          first,
-                          queue: state.libraryTracks,
-                        ),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                SizedBox(
-                  height: VyroDimensions.buttonHeight,
-                  width: 54,
-                  child: Tooltip(
-                    message: 'Ecualizador',
-                    child: OutlinedButton(
-                      style: OutlinedButton.styleFrom(
-                        padding: EdgeInsets.zero,
-                        side: BorderSide(color: tokens.border),
-                        shape: const RoundedRectangleBorder(
-                          borderRadius: VyroDimensions.radiusMedium,
-                        ),
-                      ),
-                      onPressed: () => _openEqualizer(context),
-                      child: Icon(
-                        Icons.equalizer_rounded,
-                        color: state.equalizerEnabled
-                            ? tokens.primary
-                            : tokens.textPrimary,
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 20),
-            Align(
-              alignment: Alignment.centerLeft,
-              child: Text(
-                'Siguientes en biblioteca',
-                style: VyroTypography.label.copyWith(
-                  color: tokens.textSecondary,
-                ),
-              ),
-            ),
-            const SizedBox(height: 8),
-            for (final track in state.libraryTracks.take(5)) ...[
-              _TrackRow(
-                track: track,
-                isActive: false,
-                isPlaying: false,
-                isFavorite: state.favoritePaths.contains(track.path),
-                tokens: tokens,
-                onTap: () => context.read<MusicPlayerCubit>().playTrack(
-                      track,
-                      queue: state.libraryTracks,
-                    ),
-                onFavoriteToggle: () => context
-                    .read<MusicPlayerCubit>()
-                    .toggleFavorite(track.path),
-              ),
-              const SizedBox(height: 8),
-            ],
-          ],
-        ),
-      );
+    final List<VyroAudioTrack> source;
+    if (_subTab == _MusicSubTab.favorites) {
+      source = state.favoriteTracks;
+    } else if (_subTab == _MusicSubTab.recents) {
+      source = state.recentTracks;
+    } else {
+      source = switch (_offlineFilter) {
+        _OfflineFilter.all => state.libraryTracks,
+        _OfflineFilter.saved => state.localSavedTracks,
+        _OfflineFilter.cached => state.cachedOfflineTracks,
+      };
     }
 
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(28),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Container(
-              width: 72,
-              height: 72,
-              decoration: BoxDecoration(
-                color: tokens.surface,
-                shape: BoxShape.circle,
-                border: Border.all(color: tokens.border),
-              ),
-              child: Icon(
-                Icons.music_note_rounded,
-                color: tokens.primary,
-                size: 32,
-              ),
-            ),
-            const SizedBox(height: 18),
-            Text(
-              'Aún no tienes música guardada',
-              textAlign: TextAlign.center,
-              style: VyroTypography.headingSmall.copyWith(
-                color: tokens.textPrimary,
-              ),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              'Descarga audio desde Inicio o identifica una canción para escucharla aquí sin conexión.',
-              textAlign: TextAlign.center,
-              style: VyroTypography.bodyMedium.copyWith(
-                color: tokens.textSecondary,
-              ),
-            ),
-            const SizedBox(height: 20),
-            VyroButton(
-              label: 'Identificar canción',
-              icon: Icons.mic_none_rounded,
-              onPressed: widget.onListenMusic,
-            ),
-            const SizedBox(height: 10),
-            VyroButton(
-              label: 'Ir a descargas',
-              variant: VyroButtonVariant.secondary,
-              onPressed: widget.onGoToDownloads,
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildTrackListView(
-    BuildContext context,
-    VyroThemeTokens tokens,
-    MusicPlayerState state,
-  ) {
-    final baseList = switch (_subTab) {
-      _MusicSubTab.favorites => state.favoriteTracks,
-      _MusicSubTab.recents => state.recentTracks,
-      _ => state.libraryTracks,
-    };
-
-    final filtered = _query.trim().isEmpty
-        ? baseList
-        : baseList.where((t) {
-            final q = _query.toLowerCase();
-            return t.title.toLowerCase().contains(q) ||
-                t.displayArtist.toLowerCase().contains(q);
-          }).toList();
+    final q = _localQuery.trim().toLowerCase();
+    final filtered = q.isEmpty
+        ? source
+        : source
+            .where(
+              (t) =>
+                  t.title.toLowerCase().contains(q) ||
+                  t.displayArtist.toLowerCase().contains(q),
+            )
+            .toList();
 
     return Column(
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(20, 4, 20, 10),
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 10),
           child: TextField(
-            controller: _searchController,
-            onChanged: (v) => setState(() => _query = v),
+            controller: _localSearchController,
+            onChanged: (v) => setState(() => _localQuery = v),
             style: VyroTypography.bodyMedium.copyWith(color: tokens.textPrimary),
             decoration: InputDecoration(
-              hintText: 'Buscar canción o artista...',
+              hintText: 'Filtrar canciones, artistas o caché...',
               prefixIcon: Icon(
                 Icons.search_rounded,
                 color: tokens.textSecondary,
                 size: 20,
               ),
-              suffixIcon: _query.isNotEmpty
+              suffixIcon: _localQuery.isNotEmpty
                   ? IconButton(
                       onPressed: () {
-                        _searchController.clear();
-                        setState(() => _query = '');
+                        _localSearchController.clear();
+                        setState(() => _localQuery = '');
                       },
                       icon: Icon(
                         Icons.close_rounded,
-                        color: tokens.textSecondary,
                         size: 18,
+                        color: tokens.textSecondary,
                       ),
                     )
                   : null,
+              isDense: true,
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 14,
+                vertical: 10,
+              ),
             ),
           ),
         ),
+
+        if (_subTab == _MusicSubTab.offline)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 10),
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  _SubTabPill(
+                    label: 'Todas (${state.libraryTracks.length})',
+                    active: _offlineFilter == _OfflineFilter.all,
+                    tokens: tokens,
+                    onTap: () =>
+                        setState(() => _offlineFilter = _OfflineFilter.all),
+                  ),
+                  const SizedBox(width: 8),
+                  _SubTabPill(
+                    label: 'Guardadas (${state.localSavedTracks.length})',
+                    active: _offlineFilter == _OfflineFilter.saved,
+                    tokens: tokens,
+                    onTap: () =>
+                        setState(() => _offlineFilter = _OfflineFilter.saved),
+                  ),
+                  const SizedBox(width: 8),
+                  _SubTabPill(
+                    label: 'En caché (${state.cachedOfflineTracks.length})',
+                    active: _offlineFilter == _OfflineFilter.cached,
+                    tokens: tokens,
+                    onTap: () =>
+                        setState(() => _offlineFilter = _OfflineFilter.cached),
+                  ),
+                ],
+              ),
+            ),
+          ),
+
         Expanded(
           child: filtered.isEmpty
-              ? Center(
-                  child: Text(
-                    _subTab == _MusicSubTab.favorites
-                        ? 'Aún no has marcado favoritos'
-                        : (_subTab == _MusicSubTab.recents
-                            ? 'Sin reproducciones recientes'
-                            : 'No se encontraron canciones'),
-                    style: VyroTypography.bodyMedium.copyWith(
-                      color: tokens.textSecondary,
-                    ),
-                  ),
+              ? _EmptyCollectionView(
+                  subTab: _subTab,
+                  tokens: tokens,
+                  onExploreYtMusic: () =>
+                      setState(() => _subTab = _MusicSubTab.explore),
+                  onGoToDownloads: widget.onGoToDownloads,
+                  onRefresh: _refreshLibrary,
                 )
               : ListView.builder(
                   padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
-                  itemExtent: 74,
+                  itemExtent: 76,
                   itemCount: filtered.length,
                   itemBuilder: (context, index) {
                     final track = filtered[index];
                     final isActive = state.currentTrack?.path == track.path;
+                    final cubit = context.read<MusicPlayerCubit>();
                     return RepaintBoundary(
                       child: Padding(
                         padding: const EdgeInsets.only(bottom: 8),
-                        child: _TrackRow(
-                          key: ValueKey(track.path),
+                        child: _VyroTrackRow(
+                          key: ValueKey('lib_${track.path}'),
                           track: track,
                           isActive: isActive,
                           isPlaying: isActive && state.isPlaying,
                           isFavorite: state.favoritePaths.contains(track.path),
                           tokens: tokens,
-                          onTap: () {
-                            context.read<MusicPlayerCubit>().playTrack(
-                                  track,
-                                  queue: filtered,
-                                );
-                            setState(() => _subTab = _MusicSubTab.player);
-                          },
-                          onFavoriteToggle: () => context
-                              .read<MusicPlayerCubit>()
-                              .toggleFavorite(track.path),
+                          onTap: () => cubit.playTrack(track, queue: filtered),
+                          onFavoriteToggle: () =>
+                              cubit.toggleFavorite(track.path),
+                          onDownloadTap:
+                              track.isStreamTrack && track.shareableUrl != null
+                                  ? () =>
+                                      _downloadTrackPermanently(context, track)
+                                  : null,
+                          onLongPress: () => _showTrackContextMenu(
+                            context,
+                            tokens,
+                            track,
+                          ),
                         ),
                       ),
                     );
@@ -729,326 +798,228 @@ class _MusicTabState extends State<MusicTab> {
       ],
     );
   }
+}
 
-  void _showSpeedSheet(
-    BuildContext context,
-    VyroThemeTokens tokens,
-    MusicPlayerState state,
-  ) {
-    final speeds = [0.75, 0.9, 1.0, 1.15, 1.25, 1.5, 2.0];
-    showModalBottomSheet<void>(
-      context: context,
-      backgroundColor: tokens.surface,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      builder: (ctx) {
-        return SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
+class _ExploreWelcomeView extends StatelessWidget {
+  final VyroThemeTokens tokens;
+  final bool hasOfflineMusic;
+  final ValueChanged<YtMusicCategory> onCategoryTap;
+  final VoidCallback onGoOffline;
+  final VoidCallback onListenMusic;
+
+  const _ExploreWelcomeView({
+    required this.tokens,
+    required this.hasOfflineMusic,
+    required this.onCategoryTap,
+    required this.onGoOffline,
+    required this.onListenMusic,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(18),
+            decoration: BoxDecoration(
+              color: tokens.surface,
+              borderRadius: VyroDimensions.radiusLarge,
+              border: Border.all(color: tokens.border),
+            ),
             child: Column(
-              mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: tokens.primary.withValues(alpha: 0.14),
+                        borderRadius: VyroDimensions.radiusSmall,
+                      ),
+                      child: Icon(
+                        Icons.headphones_rounded,
+                        color: tokens.primary,
+                        size: 20,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text(
+                        'Streaming con caché offline',
+                        style: VyroTypography.headingSmall.copyWith(
+                          color: tokens.textPrimary,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
                 Text(
-                  'Velocidad de reproducción',
-                  style: VyroTypography.headingSmall.copyWith(
-                    color: tokens.textPrimary,
+                  'Busca y reproduce música al instante. Todo lo que escuches se guarda automáticamente en caché para oírlo sin internet, o descárgalo en 1 toque cuando quieras conservar el archivo.',
+                  style: VyroTypography.bodySmall.copyWith(
+                    color: tokens.textSecondary,
+                    height: 1.4,
                   ),
                 ),
-                const SizedBox(height: 14),
+                const SizedBox(height: 12),
                 Wrap(
                   spacing: 8,
                   runSpacing: 8,
-                  children: speeds.map((s) {
-                    final active = (state.playbackSpeed - s).abs() < 0.02;
-                    return ChoiceChip(
-                      label: Text('${s}x'),
-                      selected: active,
-                      selectedColor: tokens.primary,
-                      labelStyle: VyroTypography.label.copyWith(
-                        color: active ? tokens.onPrimary : tokens.textPrimary,
+                  children: [
+                    if (hasOfflineMusic)
+                      VyroButton(
+                        label: 'Ir a Sin conexión',
+                        icon: Icons.offline_pin_outlined,
+                        variant: VyroButtonVariant.secondary,
+                        height: 38,
+                        onPressed: onGoOffline,
                       ),
-                      onSelected: (_) {
-                        Navigator.of(ctx).pop();
-                        context.read<MusicPlayerCubit>().setPlaybackSpeed(s);
-                      },
-                    );
-                  }).toList(),
+                    VyroButton(
+                      label: 'Reconocer canción',
+                      icon: Icons.graphic_eq_rounded,
+                      variant: VyroButtonVariant.secondary,
+                      height: 38,
+                      onPressed: onListenMusic,
+                    ),
+                  ],
                 ),
               ],
             ),
           ),
-        );
-      },
-    );
-  }
-
-  void _showSleepTimerSheet(
-    BuildContext context,
-    VyroThemeTokens tokens,
-    MusicPlayerState state,
-  ) {
-    final cubit = context.read<MusicPlayerCubit>();
-    final durations = [10, 20, 30, 45, 60];
-    showModalBottomSheet<void>(
-      context: context,
-      backgroundColor: tokens.surface,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      builder: (ctx) {
-        return SafeArea(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(20, 16, 20, 8),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text(
-                      'Temporizador de apagado',
-                      style: VyroTypography.headingSmall.copyWith(
-                        color: tokens.textPrimary,
+          const SizedBox(height: 18),
+          Text(
+            'Explorar rápido',
+            style: VyroTypography.label.copyWith(color: tokens.textPrimary),
+          ),
+          const SizedBox(height: 10),
+          GridView.builder(
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            itemCount: YtMusicService.quickCategories.length,
+            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: 2,
+              mainAxisSpacing: 8,
+              crossAxisSpacing: 8,
+              childAspectRatio: 2.8,
+            ),
+            itemBuilder: (_, index) {
+              final cat = YtMusicService.quickCategories[index];
+              return InkWell(
+                onTap: () => onCategoryTap(cat),
+                borderRadius: VyroDimensions.radiusMedium,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  decoration: BoxDecoration(
+                    color: tokens.surface,
+                    borderRadius: VyroDimensions.radiusMedium,
+                    border: Border.all(color: tokens.border),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.play_circle_outline_rounded,
+                        color: tokens.primary,
+                        size: 18,
                       ),
-                    ),
-                    if (state.hasSleepTimerActive)
-                      TextButton(
-                        onPressed: () {
-                          cubit.setSleepTimer(null);
-                          Navigator.of(ctx).pop();
-                        },
+                      const SizedBox(width: 8),
+                      Expanded(
                         child: Text(
-                          'Desactivar',
-                          style: TextStyle(color: tokens.error),
+                          cat.label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: VyroTypography.bodySmall.copyWith(
+                            color: tokens.textPrimary,
+                            fontWeight: FontWeight.w600,
+                          ),
                         ),
                       ),
-                  ],
-                ),
-              ),
-              ListTile(
-                leading: Icon(Icons.music_off_outlined, color: tokens.primary),
-                title: Text(
-                  'Al terminar la canción actual',
-                  style: VyroTypography.bodyMedium.copyWith(
-                    color: tokens.textPrimary,
+                    ],
                   ),
                 ),
-                trailing: state.sleepAfterCurrentTrack
-                    ? Icon(Icons.check_rounded, color: tokens.primary)
-                    : null,
-                onTap: () {
-                  cubit.setSleepAfterCurrentTrack(!state.sleepAfterCurrentTrack);
-                  Navigator.of(ctx).pop();
-                },
-              ),
-              for (final mins in durations)
-                ListTile(
-                  leading: Icon(
-                    Icons.timer_outlined,
-                    color: tokens.textSecondary,
-                  ),
-                  title: Text(
-                    '$mins minutos',
-                    style: VyroTypography.bodyMedium.copyWith(
-                      color: tokens.textPrimary,
-                    ),
-                  ),
-                  onTap: () {
-                    cubit.setSleepTimer(Duration(minutes: mins));
-                    Navigator.of(ctx).pop();
-                  },
-                ),
-              const SizedBox(height: 8),
-            ],
+              );
+            },
           ),
-        );
-      },
+        ],
+      ),
     );
   }
+}
 
-  void _showTrackOptionsSheet(
-    BuildContext context,
-    VyroThemeTokens tokens,
-    VyroAudioTrack track,
-  ) {
-    showModalBottomSheet<void>(
-      context: context,
-      backgroundColor: tokens.surface,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      builder: (ctx) {
-        final ext = track.path.contains('.')
-            ? track.path.split('.').last.toUpperCase()
-            : 'AUDIO';
-        return SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  track.title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: VyroTypography.headingSmall.copyWith(
-                    color: tokens.textPrimary,
-                  ),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  '${track.displayArtist} · $ext · ${Formatters.formatBytes(track.sizeBytes)}',
-                  style: VyroTypography.bodySmall.copyWith(
-                    color: tokens.textSecondary,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  track.path,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: VyroTypography.metricSmall.copyWith(
-                    fontSize: 11,
-                    color: tokens.textSecondary,
-                  ),
-                ),
-                const SizedBox(height: 16),
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: Icon(Icons.share_outlined, color: tokens.primary),
-                  title: Text(
-                    'Compartir archivo de audio',
-                    style: VyroTypography.label.copyWith(
-                      color: tokens.textPrimary,
-                    ),
-                  ),
-                  onTap: () async {
-                    Navigator.of(ctx).pop();
-                    await SharePlus.instance.share(
-                      ShareParams(
-                        files: [XFile(track.path)],
-                        title: track.title,
-                      ),
-                    );
-                  },
-                ),
-              ],
+class _EmptyCollectionView extends StatelessWidget {
+  final _MusicSubTab subTab;
+  final VyroThemeTokens tokens;
+  final VoidCallback onExploreYtMusic;
+  final VoidCallback onGoToDownloads;
+  final VoidCallback onRefresh;
+
+  const _EmptyCollectionView({
+    required this.subTab,
+    required this.tokens,
+    required this.onExploreYtMusic,
+    required this.onGoToDownloads,
+    required this.onRefresh,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final String message = switch (subTab) {
+      _MusicSubTab.favorites => 'Aún no has marcado canciones como favoritas',
+      _MusicSubTab.recents => 'Aún no has reproducido canciones recientemente',
+      _MusicSubTab.offline =>
+        'No hay música descargada ni en caché offline todavía',
+      _MusicSubTab.explore => 'No hay resultados',
+    };
+
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              subTab == _MusicSubTab.favorites
+                  ? Icons.favorite_border_rounded
+                  : Icons.library_music_outlined,
+              size: 42,
+              color: tokens.textSecondary,
             ),
-          ),
-        );
-      },
-    );
-  }
-
-  void _showQueueSheet(
-    BuildContext context,
-    VyroThemeTokens tokens,
-    MusicPlayerState state,
-  ) {
-    showModalBottomSheet<void>(
-      context: context,
-      backgroundColor: tokens.surface,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      builder: (ctx) {
-        return SafeArea(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(20, 14, 20, 10),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text(
-                      'Cola (${state.queue.length})',
-                      style: VyroTypography.headingSmall.copyWith(
-                        color: tokens.textPrimary,
-                      ),
-                    ),
-                    IconButton(
-                      onPressed: () => Navigator.of(ctx).pop(),
-                      icon: Icon(
-                        Icons.close_rounded,
-                        color: tokens.textSecondary,
-                      ),
-                    ),
-                  ],
-                ),
+            const SizedBox(height: 12),
+            Text(
+              message,
+              textAlign: TextAlign.center,
+              style: VyroTypography.bodyMedium.copyWith(
+                color: tokens.textSecondary,
               ),
-              Flexible(
-                child: ListView.separated(
-                  shrinkWrap: true,
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
-                  itemCount: state.queue.length,
-                  separatorBuilder: (_, _) => const SizedBox(height: 6),
-                  itemBuilder: (_, index) {
-                    final track = state.queue[index];
-                    final isCurrent = index == state.currentIndex;
-                    return _TrackRow(
-                      track: track,
-                      isActive: isCurrent,
-                      isPlaying: isCurrent && state.isPlaying,
-                      isFavorite: state.favoritePaths.contains(track.path),
-                      tokens: tokens,
-                      onTap: () {
-                        Navigator.of(ctx).pop();
-                        context.read<MusicPlayerCubit>().playTrack(
-                              track,
-                              queue: state.queue,
-                            );
-                      },
-                      onFavoriteToggle: () => context
-                          .read<MusicPlayerCubit>()
-                          .toggleFavorite(track.path),
-                    );
-                  },
-                ),
+            ),
+            if (subTab == _MusicSubTab.offline) ...[
+              const SizedBox(height: 16),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                alignment: WrapAlignment.center,
+                children: [
+                  VyroButton(
+                    label: 'Explorar YT Music',
+                    icon: Icons.explore_rounded,
+                    height: 40,
+                    onPressed: onExploreYtMusic,
+                  ),
+                  VyroButton(
+                    label: 'Buscar archivos',
+                    icon: Icons.refresh_rounded,
+                    variant: VyroButtonVariant.secondary,
+                    height: 40,
+                    onPressed: onRefresh,
+                  ),
+                ],
               ),
             ],
-          ),
-        );
-      },
-    );
-  }
-
-  Widget _buildArtwork(
-    VyroAudioTrack track,
-    VyroThemeTokens tokens, {
-    double iconSize = 24,
-  }) {
-    if (track.artworkPath != null && track.artworkPath!.isNotEmpty) {
-      return Image.file(
-        File(track.artworkPath!),
-        fit: BoxFit.cover,
-        cacheWidth: 600,
-        gaplessPlayback: true,
-        errorBuilder: (_, _, _) => _defaultArtwork(tokens, iconSize),
-      );
-    }
-    if (track.thumbnailUrl != null && track.thumbnailUrl!.isNotEmpty) {
-      return Image.network(
-        track.thumbnailUrl!,
-        fit: BoxFit.cover,
-        cacheWidth: 600,
-        errorBuilder: (_, _, _) => _defaultArtwork(tokens, iconSize),
-      );
-    }
-    return _defaultArtwork(tokens, iconSize);
-  }
-
-  Widget _defaultArtwork(VyroThemeTokens tokens, double iconSize) {
-    return Container(
-      color: tokens.elevated,
-      child: Center(
-        child: Icon(
-          Icons.music_note_rounded,
-          color: tokens.primary,
-          size: iconSize,
+          ],
         ),
       ),
     );
@@ -1070,82 +1041,30 @@ class _SubTabPill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Expanded(
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: VyroDimensions.radiusFull,
-        child: AnimatedContainer(
-          duration: Duration(milliseconds: tokens.reduceAnimations ? 0 : 180),
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
-          decoration: BoxDecoration(
-            color: active ? tokens.primary : tokens.surface,
-            borderRadius: VyroDimensions.radiusFull,
-            border: Border.all(
-              color: active ? tokens.primary : tokens.border,
-            ),
-          ),
-          alignment: Alignment.center,
-          child: FittedBox(
-            fit: BoxFit.scaleDown,
-            child: Text(
-              label,
-              maxLines: 1,
-              style: VyroTypography.label.copyWith(
-                fontSize: 12,
-                color: active ? tokens.onPrimary : tokens.textSecondary,
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _PlayerOptionButton extends StatelessWidget {
-  final IconData icon;
-  final String label;
-  final bool active;
-  final VyroThemeTokens tokens;
-  final VoidCallback onTap;
-
-  const _PlayerOptionButton({
-    required this.icon,
-    required this.label,
-    required this.active,
-    required this.tokens,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final color = active ? tokens.primary : tokens.textSecondary;
-    return InkWell(
+    return GestureDetector(
       onTap: onTap,
-      borderRadius: VyroDimensions.radiusMedium,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, size: 19, color: color),
-            const SizedBox(height: 3),
-            Text(
-              label,
-              style: VyroTypography.bodySmall.copyWith(
-                fontSize: 10,
-                fontWeight: active ? FontWeight.w700 : FontWeight.w500,
-                color: color,
-              ),
-            ),
-          ],
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+        decoration: BoxDecoration(
+          color: active ? tokens.primary : tokens.surface,
+          borderRadius: VyroDimensions.radiusFull,
+          border: Border.all(
+            color: active ? tokens.primary : tokens.border,
+          ),
+        ),
+        child: Text(
+          label,
+          style: VyroTypography.bodySmall.copyWith(
+            fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+            color: active ? tokens.onPrimary : tokens.textSecondary,
+          ),
         ),
       ),
     );
   }
 }
 
-class _TrackRow extends StatelessWidget {
+class _VyroTrackRow extends StatelessWidget {
   final VyroAudioTrack track;
   final bool isActive;
   final bool isPlaying;
@@ -1153,8 +1072,10 @@ class _TrackRow extends StatelessWidget {
   final VyroThemeTokens tokens;
   final VoidCallback onTap;
   final VoidCallback onFavoriteToggle;
+  final VoidCallback? onDownloadTap;
+  final VoidCallback? onLongPress;
 
-  const _TrackRow({
+  const _VyroTrackRow({
     super.key,
     required this.track,
     required this.isActive,
@@ -1163,6 +1084,8 @@ class _TrackRow extends StatelessWidget {
     required this.tokens,
     required this.onTap,
     required this.onFavoriteToggle,
+    this.onDownloadTap,
+    this.onLongPress,
   });
 
   @override
@@ -1195,11 +1118,16 @@ class _TrackRow extends StatelessWidget {
       );
     }
 
+    final durationText = track.durationMs > 0
+        ? ' · ${Formatters.formatDuration(track.duration)}'
+        : '';
+
     return InkWell(
       onTap: onTap,
+      onLongPress: onLongPress,
       borderRadius: VyroDimensions.radiusMedium,
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
         decoration: BoxDecoration(
           color: isActive ? tokens.elevated : tokens.surface,
           borderRadius: VyroDimensions.radiusMedium,
@@ -1231,6 +1159,7 @@ class _TrackRow extends StatelessWidget {
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisAlignment: MainAxisAlignment.center,
                 children: [
                   Text(
                     track.title,
@@ -1243,9 +1172,17 @@ class _TrackRow extends StatelessWidget {
                   const SizedBox(height: 2),
                   Row(
                     children: [
+                      if (track.isCachedOffline) ...[
+                        Icon(
+                          Icons.offline_pin_rounded,
+                          size: 12,
+                          color: tokens.primary,
+                        ),
+                        const SizedBox(width: 4),
+                      ],
                       Expanded(
                         child: Text(
-                          track.displayArtist,
+                          '${track.displayArtist}$durationText',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: VyroTypography.bodySmall.copyWith(
@@ -1253,134 +1190,38 @@ class _TrackRow extends StatelessWidget {
                           ),
                         ),
                       ),
-                      if (track.durationMs > 0) ...[
-                        const SizedBox(width: 8),
-                        Text(
-                          Formatters.formatDuration(track.duration),
-                          style: VyroTypography.metricSmall.copyWith(
-                            color: tokens.textSecondary,
-                            fontSize: 11,
-                          ),
-                        ),
-                      ],
                     ],
                   ),
                 ],
               ),
             ),
+            if (onDownloadTap != null)
+              IconButton(
+                onPressed: onDownloadTap,
+                tooltip: 'Descargar permanente',
+                visualDensity: VisualDensity.compact,
+                icon: Icon(
+                  Icons.download_rounded,
+                  size: 20,
+                  color: tokens.textSecondary,
+                ),
+              ),
             IconButton(
               onPressed: onFavoriteToggle,
+              tooltip:
+                  isFavorite ? 'Quitar de favoritos' : 'Añadir a favoritos',
               visualDensity: VisualDensity.compact,
               icon: Icon(
                 isFavorite
                     ? Icons.favorite_rounded
                     : Icons.favorite_border_rounded,
+                size: 19,
                 color: isFavorite ? tokens.primary : tokens.textSecondary,
-                size: 18,
               ),
             ),
           ],
         ),
       ),
-    );
-  }
-}
-
-class _VyroTimelineBar extends StatefulWidget {
-  final VyroThemeTokens tokens;
-
-  const _VyroTimelineBar({required this.tokens});
-
-  @override
-  State<_VyroTimelineBar> createState() => _VyroTimelineBarState();
-}
-
-class _VyroTimelineBarState extends State<_VyroTimelineBar> {
-  double? _scrubValueMs;
-  bool _isCommittingSeek = false;
-
-  @override
-  Widget build(BuildContext context) {
-    return BlocBuilder<MusicPlayerCubit, MusicPlayerState>(
-      buildWhen: (prev, curr) =>
-          prev.position != curr.position ||
-          prev.duration != curr.duration ||
-          prev.currentTrack?.path != curr.currentTrack?.path,
-      builder: (context, state) {
-        final trackDurationMs = state.currentTrack?.durationMs ?? 0;
-        final resolvedDurationMs = math.max(
-          state.duration.inMilliseconds,
-          trackDurationMs,
-        );
-        final totalMs = resolvedDurationMs > 0 ? resolvedDurationMs.toDouble() : 1.0;
-        final sliderValueMs =
-            (_scrubValueMs ?? state.position.inMilliseconds.toDouble())
-                .clamp(0.0, totalMs);
-        final displayDuration = Duration(milliseconds: resolvedDurationMs);
-
-        return Column(
-          children: [
-            SliderTheme(
-              data: SliderTheme.of(context).copyWith(
-                trackHeight: 4,
-                thumbShape: const RoundSliderThumbShape(
-                  enabledThumbRadius: 7,
-                ),
-                overlayShape: const RoundSliderOverlayShape(
-                  overlayRadius: 15,
-                ),
-                activeTrackColor: widget.tokens.primary,
-                inactiveTrackColor: widget.tokens.progressTrack,
-                thumbColor: widget.tokens.primary,
-              ),
-              child: Slider(
-                value: sliderValueMs,
-                min: 0,
-                max: totalMs,
-                onChanged: resolvedDurationMs > 0
-                    ? (val) => setState(() => _scrubValueMs = val)
-                    : null,
-                onChangeEnd: (val) async {
-                  if (_isCommittingSeek || resolvedDurationMs <= 0) return;
-                  _isCommittingSeek = true;
-                  setState(() => _scrubValueMs = val);
-                  await context
-                      .read<MusicPlayerCubit>()
-                      .seekTo(Duration(milliseconds: val.round()));
-                  if (mounted) {
-                    setState(() {
-                      _scrubValueMs = null;
-                      _isCommittingSeek = false;
-                    });
-                  }
-                },
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 6),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Text(
-                    Formatters.formatDuration(
-                      Duration(milliseconds: sliderValueMs.round()),
-                    ),
-                    style: VyroTypography.metricSmall.copyWith(
-                      color: widget.tokens.textSecondary,
-                    ),
-                  ),
-                  Text(
-                    Formatters.formatDuration(displayDuration),
-                    style: VyroTypography.metricSmall.copyWith(
-                      color: widget.tokens.textSecondary,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        );
-      },
     );
   }
 }

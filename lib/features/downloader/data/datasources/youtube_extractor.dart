@@ -1812,10 +1812,95 @@ class YoutubeExtractor {
     );
   }
 
+  /// Resolves a direct streamable audio URL + matching User-Agent for Media3
+  /// ExoPlayer streaming & automatic offline caching.
+  Future<PlaybackStreamInfo> resolveAudioStreamForPlayback(
+    String videoIdOrUrl, {
+    StreamingAudioQuality quality = StreamingAudioQuality.auto,
+  }) async {
+    final videoIdStr = extractVideoId(videoIdOrUrl) ?? videoIdOrUrl.trim();
+    final videoId = VideoId(videoIdStr);
+    final manifestResult = await _getFastManifest(videoId);
+    var manifest = manifestResult.manifest;
+    var client = manifestResult.client;
+
+    if (manifest.audioOnly.isEmpty && manifest.muxed.isEmpty) {
+      final fallbackResult = await _getFastManifest(videoId, requireMuxed: true);
+      manifest = fallbackResult.manifest;
+      client = fallbackResult.client;
+    }
+
+    final audioStreams = manifest.audioOnly.toList();
+    StreamInfo? selected;
+
+    if (audioStreams.isNotEmpty) {
+      audioStreams.sort(
+        (a, b) => b.bitrate.bitsPerSecond.compareTo(a.bitrate.bitsPerSecond),
+      );
+      final usable = audioStreams.where((s) => s.bitrate.bitsPerSecond > 0).toList();
+      final pool = usable.isNotEmpty ? usable : audioStreams;
+
+      switch (quality) {
+        case StreamingAudioQuality.low:
+          final aboveFloor = pool.where((s) => s.bitrate.bitsPerSecond >= 44000).toList();
+          selected = (aboveFloor.isNotEmpty ? aboveFloor : pool).last;
+          break;
+        case StreamingAudioQuality.medium:
+          selected = pool.reduce((best, item) {
+            final bestDiff = (best.bitrate.bitsPerSecond - 132000).abs();
+            final itemDiff = (item.bitrate.bitsPerSecond - 132000).abs();
+            return itemDiff < bestDiff ? item : best;
+          });
+          break;
+        case StreamingAudioQuality.high:
+        case StreamingAudioQuality.auto:
+          final aacHigh = pool
+              .where(
+                (s) =>
+                    s.container.name.toLowerCase() == 'mp4' &&
+                    s.bitrate.bitsPerSecond >= 110000,
+              )
+              .toList();
+          selected = aacHigh.isNotEmpty ? aacHigh.first : pool.first;
+          break;
+      }
+    } else if (manifest.muxed.isNotEmpty) {
+      selected = manifest.muxed.sortByVideoQuality().last;
+    }
+
+    if (selected == null) {
+      throw Exception('No se pudo obtener una URL de audio reproducible');
+    }
+
+    final ua = client.headers['User-Agent'] ??
+        (client == kYoutubeVisionOsClient ? _kVisionOsUa : _kYoutubeAndroidUa);
+
+    return PlaybackStreamInfo(
+      videoId: videoId.value,
+      streamUrl: selected.url.toString(),
+      userAgent: ua,
+      sizeBytes: selected.size.totalBytes,
+    );
+  }
+
   void close() {
     _yt.close();
     _httpClient.close();
   }
+}
+
+class PlaybackStreamInfo {
+  final String videoId;
+  final String streamUrl;
+  final String userAgent;
+  final int sizeBytes;
+
+  const PlaybackStreamInfo({
+    required this.videoId,
+    required this.streamUrl,
+    required this.userAgent,
+    this.sizeBytes = 0,
+  });
 }
 
 class YoutubeSearchMatch {

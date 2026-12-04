@@ -69,6 +69,9 @@ class AppConstants {
   static const String prefEqVirtualizer = 'pref_vyro_eq_virtualizer_v1';
   static const String prefEqLoudness = 'pref_vyro_eq_loudness_v1';
   static const String prefPlaybackSpeed = 'pref_vyro_playback_speed_v1';
+  static const String prefMusicCacheLimitMb = 'pref_vyro_music_cache_limit_mb_v1';
+  static const String prefStreamingQuality = 'pref_vyro_streaming_quality_v1';
+  static const String prefCachedYtMusicTracks = 'pref_vyro_cached_yt_music_tracks_v1';
 
   // Music recognition (Shazam) keys
   static const String prefShazamProvider = 'pref_shazam_provider';

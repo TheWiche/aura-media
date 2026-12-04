@@ -3,9 +3,11 @@ import '../../data/models/vyro_audio_track.dart';
 
 class MusicPlayerState extends Equatable {
   final List<VyroAudioTrack> libraryTracks;
+  final List<VyroAudioTrack> exploreTracks;
   final List<VyroAudioTrack> queue;
   final int currentIndex;
   final bool isPlaying;
+  final bool isBuffering;
   final Duration position;
   final Duration duration;
   final bool shuffleEnabled;
@@ -13,6 +15,12 @@ class MusicPlayerState extends Equatable {
   final Set<String> favoritePaths;
   final List<String> recentPaths;
   final bool isScanning;
+  final bool isSearchingOnline;
+  final String exploreQuery;
+  final String activeCategoryId;
+  final int cacheSizeBytes;
+  final int cacheLimitMb;
+  final int cachedTrackCount;
   final String? errorMessage;
 
   // Player options & hardware Equalizer DSP
@@ -31,9 +39,11 @@ class MusicPlayerState extends Equatable {
 
   const MusicPlayerState({
     this.libraryTracks = const [],
+    this.exploreTracks = const [],
     this.queue = const [],
     this.currentIndex = -1,
     this.isPlaying = false,
+    this.isBuffering = false,
     this.position = Duration.zero,
     this.duration = Duration.zero,
     this.shuffleEnabled = false,
@@ -41,6 +51,12 @@ class MusicPlayerState extends Equatable {
     this.favoritePaths = const {},
     this.recentPaths = const [],
     this.isScanning = false,
+    this.isSearchingOnline = false,
+    this.exploreQuery = '',
+    this.activeCategoryId = 'top',
+    this.cacheSizeBytes = 0,
+    this.cacheLimitMb = 500,
+    this.cachedTrackCount = 0,
     this.errorMessage,
     this.playbackSpeed = 1.0,
     this.sleepTimerRemainingSeconds,
@@ -72,11 +88,36 @@ class MusicPlayerState extends Equatable {
   bool get hasSleepTimerActive =>
       sleepAfterCurrentTrack || (sleepTimerRemainingSeconds ?? 0) > 0;
 
-  List<VyroAudioTrack> get favoriteTracks =>
-      libraryTracks.where((t) => favoritePaths.contains(t.path)).toList();
+  List<VyroAudioTrack> get localSavedTracks =>
+      libraryTracks.where((t) => !t.isStreamTrack).toList();
+
+  List<VyroAudioTrack> get cachedOfflineTracks =>
+      libraryTracks.where((t) => t.isStreamTrack && t.isCachedOffline).toList();
+
+  Map<String, VyroAudioTrack> get _indexedTracks {
+    final map = <String, VyroAudioTrack>{};
+    for (final t in exploreTracks) {
+      map[t.path] = t;
+    }
+    for (final t in queue) {
+      map[t.path] = t;
+    }
+    for (final t in libraryTracks) {
+      map[t.path] = t;
+    }
+    return map;
+  }
+
+  List<VyroAudioTrack> get favoriteTracks {
+    final byPath = _indexedTracks;
+    return favoritePaths
+        .map((p) => byPath[p])
+        .whereType<VyroAudioTrack>()
+        .toList();
+  }
 
   List<VyroAudioTrack> get recentTracks {
-    final byPath = {for (final t in libraryTracks) t.path: t};
+    final byPath = _indexedTracks;
     return recentPaths
         .map((p) => byPath[p])
         .whereType<VyroAudioTrack>()
@@ -85,9 +126,11 @@ class MusicPlayerState extends Equatable {
 
   MusicPlayerState copyWith({
     List<VyroAudioTrack>? libraryTracks,
+    List<VyroAudioTrack>? exploreTracks,
     List<VyroAudioTrack>? queue,
     int? currentIndex,
     bool? isPlaying,
+    bool? isBuffering,
     Duration? position,
     Duration? duration,
     bool? shuffleEnabled,
@@ -95,6 +138,12 @@ class MusicPlayerState extends Equatable {
     Set<String>? favoritePaths,
     List<String>? recentPaths,
     bool? isScanning,
+    bool? isSearchingOnline,
+    String? exploreQuery,
+    String? activeCategoryId,
+    int? cacheSizeBytes,
+    int? cacheLimitMb,
+    int? cachedTrackCount,
     String? errorMessage,
     bool clearError = false,
     double? playbackSpeed,
@@ -113,9 +162,11 @@ class MusicPlayerState extends Equatable {
   }) {
     return MusicPlayerState(
       libraryTracks: libraryTracks ?? this.libraryTracks,
+      exploreTracks: exploreTracks ?? this.exploreTracks,
       queue: queue ?? this.queue,
       currentIndex: currentIndex ?? this.currentIndex,
       isPlaying: isPlaying ?? this.isPlaying,
+      isBuffering: isBuffering ?? this.isBuffering,
       position: position ?? this.position,
       duration: duration ?? this.duration,
       shuffleEnabled: shuffleEnabled ?? this.shuffleEnabled,
@@ -123,6 +174,12 @@ class MusicPlayerState extends Equatable {
       favoritePaths: favoritePaths ?? this.favoritePaths,
       recentPaths: recentPaths ?? this.recentPaths,
       isScanning: isScanning ?? this.isScanning,
+      isSearchingOnline: isSearchingOnline ?? this.isSearchingOnline,
+      exploreQuery: exploreQuery ?? this.exploreQuery,
+      activeCategoryId: activeCategoryId ?? this.activeCategoryId,
+      cacheSizeBytes: cacheSizeBytes ?? this.cacheSizeBytes,
+      cacheLimitMb: cacheLimitMb ?? this.cacheLimitMb,
+      cachedTrackCount: cachedTrackCount ?? this.cachedTrackCount,
       errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
       playbackSpeed: playbackSpeed ?? this.playbackSpeed,
       sleepTimerRemainingSeconds: clearSleepTimer
@@ -145,9 +202,11 @@ class MusicPlayerState extends Equatable {
   @override
   List<Object?> get props => [
         libraryTracks,
+        exploreTracks,
         queue,
         currentIndex,
         isPlaying,
+        isBuffering,
         position,
         duration,
         shuffleEnabled,
@@ -155,6 +214,12 @@ class MusicPlayerState extends Equatable {
         favoritePaths,
         recentPaths,
         isScanning,
+        isSearchingOnline,
+        exploreQuery,
+        activeCategoryId,
+        cacheSizeBytes,
+        cacheLimitMb,
+        cachedTrackCount,
         errorMessage,
         playbackSpeed,
         sleepTimerRemainingSeconds,
