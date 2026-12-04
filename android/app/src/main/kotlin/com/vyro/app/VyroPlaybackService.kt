@@ -192,6 +192,13 @@ class VyroPlaybackService : Service() {
                 VyroAudioEngine.stopFromNotification(this@VyroPlaybackService)
                 shutdownSelf()
             }
+
+            override fun onCustomAction(action: String, extras: android.os.Bundle?) {
+                if (action == ACTION_STOP) {
+                    VyroAudioEngine.stopFromNotification(this@VyroPlaybackService)
+                    shutdownSelf()
+                }
+            }
         })
 
         val launchIntent = Intent(this, MainActivity::class.java).apply {
@@ -238,6 +245,12 @@ class VyroPlaybackService : Service() {
             .build()
         session.setMetadata(metadata)
 
+        val stopCustomAction = PlaybackState.CustomAction.Builder(
+            ACTION_STOP,
+            "Cerrar",
+            R.drawable.ic_vyro_close,
+        ).build()
+
         val pbState = PlaybackState.Builder()
             .setActions(
                 PlaybackState.ACTION_PLAY or
@@ -248,6 +261,7 @@ class VyroPlaybackService : Service() {
                     PlaybackState.ACTION_SEEK_TO or
                     PlaybackState.ACTION_STOP
             )
+            .addCustomAction(stopCustomAction)
             .setState(
                 if (currentIsPlaying) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED,
                 currentPositionMs,
@@ -354,7 +368,7 @@ class VyroPlaybackService : Service() {
         ).build()
 
         val stopAction = Notification.Action.Builder(
-            Icon.createWithResource(this, android.R.drawable.ic_menu_close_clear_cancel),
+            Icon.createWithResource(this, R.drawable.ic_vyro_close),
             "Cerrar",
             stopPending,
         ).build()

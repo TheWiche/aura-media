@@ -81,10 +81,19 @@ class _LibraryTabState extends State<LibraryTab> {
     List<VyroAudioTrack> scannedTracks,
   ) {
     final byPath = <String, _LibraryEntry>{};
+    final seenFileSignatures = <String>{};
 
     for (final task in completedTasks) {
       final path = task.savedPath ?? '';
+      if (path.startsWith('ytm://')) continue;
+      final size = task.totalBytes > 0 ? task.totalBytes : task.downloadedBytes;
+      if (size <= 0) continue;
+
       final key = path.isNotEmpty ? path : task.id;
+      if (path.isNotEmpty) {
+        final base = path.split(RegExp(r'[\\/]')).last.toLowerCase();
+        seenFileSignatures.add('${base}_$size');
+      }
       byPath[key] = _LibraryEntry(
         id: task.id,
         title: task.title,
@@ -94,7 +103,7 @@ class _LibraryTabState extends State<LibraryTab> {
         mediaType: task.mediaType,
         fileExtension: task.fileExtension,
         path: path,
-        sizeBytes: task.totalBytes > 0 ? task.totalBytes : task.downloadedBytes,
+        sizeBytes: size,
         thumbnailUrl: task.thumbnailUrl,
         timestampMs: (task.completedAt ?? task.createdAt).millisecondsSinceEpoch,
         task: task,
@@ -102,6 +111,9 @@ class _LibraryTabState extends State<LibraryTab> {
     }
 
     for (final track in scannedTracks) {
+      if (track.isStreamTrack || track.path.startsWith('ytm://')) continue;
+      if (track.sizeBytes <= 0) continue;
+
       final existing = byPath[track.path];
       if (existing != null) {
         byPath[track.path] = _LibraryEntry(
@@ -120,6 +132,11 @@ class _LibraryTabState extends State<LibraryTab> {
           task: existing.task,
         );
       } else {
+        final base = track.path.split(RegExp(r'[\\/]')).last.toLowerCase();
+        final sig = '${base}_${track.sizeBytes}';
+        if (!seenFileSignatures.add(sig)) {
+          continue;
+        }
         final ext = track.path.contains('.')
             ? track.path.split('.').last.toLowerCase()
             : 'm4a';
@@ -186,7 +203,7 @@ class _LibraryTabState extends State<LibraryTab> {
           builder: (context, playerState) {
             final allEntries = _buildEntries(
               downloadState.completedTasks,
-              playerState.libraryTracks,
+              playerState.localSavedTracks,
             );
 
             final filtered = allEntries.where((entry) {

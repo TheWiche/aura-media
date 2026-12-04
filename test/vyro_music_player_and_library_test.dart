@@ -449,6 +449,29 @@ void main() {
         useForegroundIsolate: false,
       );
       final playerCubit = MusicPlayerCubit(playerService: fakePlayer);
+      fakePlayer.scannedTracks = const [
+        VyroAudioTrack(
+          path: '/storage/emulated/0/Music/cancion.mp3',
+          title: 'Cancion Favorita',
+          artist: 'Artista desconocido',
+          sizeBytes: 5300000,
+        ),
+        VyroAudioTrack(
+          path: '/storage/emulated/0/Music/broken_zero.m4a',
+          title: 'Archivo Vacio 0B',
+          sizeBytes: 0,
+        ),
+      ];
+      fakePlayer.cachedVideoIds = const ['cached_only_1'];
+      await SettingsService.instance.saveCachedYtMusicTrack(
+        'cached_only_1',
+        const {
+          'title': 'Efecto Cached Stream',
+          'artist': 'Bad Bunny',
+          'videoId': 'cached_only_1',
+        },
+      );
+      await playerCubit.refreshLibrary();
 
       await tester.pumpWidget(
         MultiBlocProvider(
@@ -488,7 +511,10 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Biblioteca'), findsOneWidget);
+      expect(find.text('1 elementos'), findsOneWidget);
       expect(find.text('Cancion Favorita'), findsOneWidget);
+      expect(find.text('Efecto Cached Stream'), findsNothing);
+      expect(find.text('Archivo Vacio 0B'), findsNothing);
     });
 
     testWidgets('MusicTab renders and scrolls 500 tracks smoothly',

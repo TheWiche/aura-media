@@ -207,7 +207,10 @@ object VyroAudioEngine {
     fun pauseFromSession(context: Context) = runOnMain { pause(context) }
     fun resumeFromSession(context: Context) = runOnMain { resume(context) }
     fun seekFromSession(context: Context, posMs: Int) = runOnMain { seekTo(context, posMs) }
-    fun stopFromNotification(context: Context) = runOnMain { stop(context, stopService = false) }
+    fun stopFromNotification(context: Context) = runOnMain {
+        stop(context, stopService = true)
+        emitRemoteAction("stop")
+    }
 
     fun emitRemoteAction(action: String) {
         mainHandler.post {
@@ -281,7 +284,7 @@ object VyroAudioEngine {
                 val enabled = call.argument<Boolean>("enabled") ?: false
                 synchronized(lock) {
                     eqEnabled = enabled
-                    applyAudioEffectsLocked()
+                    syncEffectsStateLocked(context.applicationContext)
                 }
                 result.success(buildEqualizerInfoMap())
             }
@@ -291,6 +294,7 @@ object VyroAudioEngine {
                 synchronized(lock) {
                     if (band in desiredBandsMb.indices) {
                         desiredBandsMb[band] = levelMb.coerceIn(cachedMinLevelMb, cachedMaxLevelMb)
+                        ensureEffectsAttachedLocked(context.applicationContext)
                         applySingleBandLocked(band, desiredBandsMb[band])
                     }
                 }
@@ -303,7 +307,7 @@ object VyroAudioEngine {
                         desiredBandsMb = levels.map {
                             it.coerceIn(cachedMinLevelMb, cachedMaxLevelMb)
                         }.toMutableList()
-                        applyAudioEffectsLocked()
+                        syncEffectsStateLocked(context.applicationContext)
                     }
                 }
                 result.success(buildEqualizerInfoMap())
@@ -311,6 +315,7 @@ object VyroAudioEngine {
             "applyDevicePreset" -> {
                 val index = call.argument<Int>("presetIndex") ?: 0
                 synchronized(lock) {
+                    ensureEffectsAttachedLocked(context.applicationContext)
                     val eq = equalizer
                     if (eq != null && index in 0 until eq.numberOfPresets) {
                         try {
@@ -329,7 +334,7 @@ object VyroAudioEngine {
                 val strength = (call.argument<Number>("strength")?.toInt() ?: 0).coerceIn(0, 1000)
                 synchronized(lock) {
                     bassStrength = strength
-                    applyAudioEffectsLocked()
+                    syncEffectsStateLocked(context.applicationContext)
                 }
                 result.success(buildEqualizerInfoMap())
             }
@@ -337,7 +342,7 @@ object VyroAudioEngine {
                 val strength = (call.argument<Number>("strength")?.toInt() ?: 0).coerceIn(0, 1000)
                 synchronized(lock) {
                     virtualizerStrength = strength
-                    applyAudioEffectsLocked()
+                    syncEffectsStateLocked(context.applicationContext)
                 }
                 result.success(buildEqualizerInfoMap())
             }
@@ -345,7 +350,7 @@ object VyroAudioEngine {
                 val gainMb = (call.argument<Number>("gainMb")?.toInt() ?: 0).coerceIn(0, 1500)
                 synchronized(lock) {
                     loudnessGainMb = gainMb
-                    applyAudioEffectsLocked()
+                    syncEffectsStateLocked(context.applicationContext)
                 }
                 result.success(buildEqualizerInfoMap())
             }
@@ -554,13 +559,15 @@ object VyroAudioEngine {
             .setBufferDurationsMs(
                 15_000, // minBufferMs
                 45_000, // maxBufferMs
-                250,    // bufferForPlaybackMs — instant first audio frame (~250ms)
-                750,    // bufferForPlaybackAfterRebufferMs
+                600,    // bufferForPlaybackMs — stable low-latency start without A2DP/AudioTrack underruns
+                1_200,  // bufferForPlaybackAfterRebufferMs
             )
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
         val player = ExoPlayer.Builder(context.applicationContext)
             .setAudioAttributes(attrs, false)
+            .setHandleAudioBecomingNoisy(true)
+            .setWakeMode(C.WAKE_MODE_NETWORK)
             .setLoadControl(loadControl)
             .build()
         player.addListener(object : Player.Listener {
@@ -572,7 +579,6 @@ object VyroAudioEngine {
                         emitState(completed = false)
                     }
                     Player.STATE_READY -> {
-                        var shouldAttachSession = 0
                         var artPathToFetch: String? = null
                         var artUrlToFetch: String? = null
                         var artFileToFetch: File? = null
@@ -580,13 +586,15 @@ object VyroAudioEngine {
                             isBuffering = false
                             isPrepared = true
                             isPrimaryPlaybackBuffering = false
+                            try {
+                                player.volume = 1.0f
+                            } catch (_: Exception) {}
                             val sid = player.audioSessionId
                             if (sid > 0 && sid != activeSessionId) {
                                 activeSessionId = sid
-                                shouldAttachSession = sid
-                            }
-                            if (shouldAttachSession > 0) {
-                                attachEffectsToSessionLocked(ctx, shouldAttachSession)
+                                if (hasAnyActiveDspLocked()) {
+                                    attachEffectsToSessionLocked(ctx, sid)
+                                }
                             }
                             applyPlaybackSpeedLocked()
                             if (pendingRemoteArtworkPath == currentPath &&
@@ -636,7 +644,9 @@ object VyroAudioEngine {
                 synchronized(lock) {
                     if (audioSessionId > 0 && audioSessionId != activeSessionId) {
                         activeSessionId = audioSessionId
-                        attachEffectsToSessionLocked(ctx, audioSessionId)
+                        if (hasAnyActiveDspLocked()) {
+                            attachEffectsToSessionLocked(ctx, audioSessionId)
+                        }
                     }
                 }
             }
@@ -657,17 +667,9 @@ object VyroAudioEngine {
     }
 
     private fun acquireOrReusePlayerLocked(context: Context): ExoPlayer {
-        val existing = exoPlayer
-        if (existing != null) {
-            try {
-                existing.stop()
-                existing.clearMediaItems()
-                existing.volume = 1.0f
-                return existing
-            } catch (_: Exception) {
-                releasePlayerLocked(context)
-            }
-        }
+        // Recreate a clean ExoPlayer + AudioTrack session per track to avoid Xiaomi/HyperOS
+        // & Bluetooth AudioSession HAL stalls where timeline continues while audio goes silent.
+        releasePlayerLocked(context)
         return createConfiguredExoPlayer(context).also {
             exoPlayer = it
         }
@@ -983,9 +985,28 @@ object VyroAudioEngine {
         }
     }
 
+    private fun hasAnyActiveDspLocked(): Boolean =
+        eqEnabled || bassStrength > 0 || virtualizerStrength > 0 || loudnessGainMb > 0
+
+    private fun ensureEffectsAttachedLocked(context: Context) {
+        val sid = exoPlayer?.audioSessionId ?: activeSessionId
+        if (sid > 0 && equalizer == null && bassBoost == null && virtualizer == null && loudnessEnhancer == null) {
+            attachEffectsToSessionLocked(context, sid)
+        }
+    }
+
+    private fun syncEffectsStateLocked(context: Context) {
+        if (!hasAnyActiveDspLocked()) {
+            releaseEffectsLocked(context)
+            return
+        }
+        ensureEffectsAttachedLocked(context)
+        applyAudioEffectsLocked()
+    }
+
     private fun attachEffectsToSessionLocked(context: Context, sessionId: Int) {
         releaseEffectsLocked(context)
-        if (sessionId <= 0) return
+        if (sessionId <= 0 || !hasAnyActiveDspLocked()) return
 
         try {
             val openIntent = Intent(AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION).apply {
@@ -1156,6 +1177,9 @@ object VyroAudioEngine {
         requestAudioFocus(context)
         synchronized(lock) {
             val player = exoPlayer ?: return
+            try {
+                player.volume = 1.0f
+            } catch (_: Exception) {}
             if (isPrepared && !player.isPlaying) {
                 player.play()
             }
