@@ -744,5 +744,84 @@ void main() {
 
       await cubit.close();
     });
+
+    test('Progressive search emits wave 1 immediately while wave 2 continues',
+        () async {
+      final fakeService = _TestStreamAudioPlayerService();
+      final wave2Gate = Completer<void>();
+
+      final progYt = _FakeProgressiveYtMusicService((query) async* {
+        yield const YtMusicSearchPage(
+          tracks: [
+            VyroAudioTrack(
+              path: 'ytm://p1',
+              videoId: 'p1',
+              title: 'Wave 1 Hit',
+              artist: 'Beéle',
+              isOnlineTrack: true,
+            ),
+          ],
+          continuationToken: 'TOK_NEXT',
+          isPartial: true,
+        );
+        await wave2Gate.future;
+        yield const YtMusicSearchPage(
+          tracks: [
+            VyroAudioTrack(
+              path: 'ytm://p1',
+              videoId: 'p1',
+              title: 'Wave 1 Hit',
+              artist: 'Beéle',
+              isOnlineTrack: true,
+            ),
+            VyroAudioTrack(
+              path: 'ytm://p2',
+              videoId: 'p2',
+              title: 'Wave 2 Hit',
+              artist: 'Beéle',
+              isOnlineTrack: true,
+            ),
+          ],
+          continuationToken: 'TOK_NEXT',
+          isPartial: false,
+        );
+      });
+
+      final cubit = MusicPlayerCubit(
+        playerService: fakeService,
+        ytMusicService: progYt,
+      );
+
+      final searchFuture = cubit.searchOnlineMusic('beele');
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+
+      // Wave 1 is visible immediately without waiting for Wave 2!
+      expect(cubit.state.isSearchingOnline, isFalse);
+      expect(cubit.state.isLoadingMoreOnline, isTrue);
+      expect(cubit.state.exploreTracks.map((t) => t.videoId), ['p1']);
+
+      wave2Gate.complete();
+      await searchFuture;
+
+      expect(cubit.state.isSearchingOnline, isFalse);
+      expect(cubit.state.isLoadingMoreOnline, isFalse);
+      expect(cubit.state.exploreTracks.map((t) => t.videoId), ['p1', 'p2']);
+
+      await cubit.close();
+    });
   });
+}
+
+class _FakeProgressiveYtMusicService extends _FakeYtMusicService {
+  final Stream<YtMusicSearchPage> Function(String query) onProgressive;
+
+  _FakeProgressiveYtMusicService(this.onProgressive);
+
+  @override
+  Stream<YtMusicSearchPage> searchCatalogProgressive(
+    String query, {
+    YtMusicSearchFilter filter = YtMusicSearchFilter.all,
+    bool Function()? isCancelled,
+  }) =>
+      onProgressive(query);
 }

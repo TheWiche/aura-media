@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -53,6 +54,7 @@ class _MusicTabState extends State<MusicTab> {
   _OfflineFilter _offlineFilter = _OfflineFilter.all;
   final TextEditingController _onlineSearchController = TextEditingController();
   final TextEditingController _localSearchController = TextEditingController();
+  Timer? _searchDebounce;
   String _localQuery = '';
 
   @override
@@ -67,6 +69,7 @@ class _MusicTabState extends State<MusicTab> {
 
   @override
   void dispose() {
+    _searchDebounce?.cancel();
     _onlineSearchController.dispose();
     _localSearchController.dispose();
     super.dispose();
@@ -101,10 +104,30 @@ class _MusicTabState extends State<MusicTab> {
   }
 
   void _submitOnlineSearch([String? overrideQuery]) {
+    _searchDebounce?.cancel();
     final q = (overrideQuery ?? _onlineSearchController.text).trim();
     if (q.isEmpty) return;
     FocusScope.of(context).unfocus();
     context.read<MusicPlayerCubit>().searchOnlineMusic(q);
+  }
+
+  void _onOnlineSearchChanged(String rawText) {
+    setState(() {});
+    _searchDebounce?.cancel();
+    final q = rawText.trim();
+    final cubit = context.read<MusicPlayerCubit>();
+    if (q.isEmpty) {
+      cubit.searchOnlineMusic('');
+      return;
+    }
+    if (q.length < 2) return;
+    _searchDebounce = Timer(const Duration(milliseconds: 380), () {
+      if (!mounted) return;
+      final latest = _onlineSearchController.text.trim();
+      if (latest.length >= 2 && latest != cubit.state.exploreQuery) {
+        cubit.searchOnlineMusic(latest);
+      }
+    });
   }
 
   void _downloadTrackPermanently(
@@ -465,6 +488,7 @@ class _MusicTabState extends State<MusicTab> {
           child: TextField(
             controller: _onlineSearchController,
             textInputAction: TextInputAction.search,
+            onTap: cubit.prewarmConnections,
             onSubmitted: _submitOnlineSearch,
             style: VyroTypography.bodyMedium.copyWith(color: tokens.textPrimary),
             decoration: InputDecoration(
@@ -480,6 +504,7 @@ class _MusicTabState extends State<MusicTab> {
                   if (_onlineSearchController.text.isNotEmpty)
                     IconButton(
                       onPressed: () {
+                        _searchDebounce?.cancel();
                         _onlineSearchController.clear();
                         cubit.searchOnlineMusic('');
                         setState(() {});
@@ -507,7 +532,7 @@ class _MusicTabState extends State<MusicTab> {
                 vertical: 11,
               ),
             ),
-            onChanged: (_) => setState(() {}),
+            onChanged: _onOnlineSearchChanged,
           ),
         ),
 
@@ -535,6 +560,7 @@ class _MusicTabState extends State<MusicTab> {
                     fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
                   ),
                   onPressed: () {
+                    _searchDebounce?.cancel();
                     _onlineSearchController.text = category.searchQuery;
                     cubit.loadExploreCategory(category);
                   },
@@ -622,6 +648,19 @@ class _MusicTabState extends State<MusicTab> {
                     ),
                   ],
                 ),
+              ),
+            ),
+          ),
+
+        if (state.exploreTracks.isNotEmpty && state.isLoadingMoreOnline)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 6),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(2),
+              child: LinearProgressIndicator(
+                minHeight: 2,
+                color: tokens.primary,
+                backgroundColor: tokens.border.withValues(alpha: 0.35),
               ),
             ),
           ),

@@ -430,6 +430,7 @@ class MusicPlayerCubit extends Cubit<MusicPlayerState> {
         exploreQuery: trimmed,
         exploreFilter: activeFilter,
         activeCategoryId: categoryId ?? state.activeCategoryId,
+        exploreTracks: const [],
         clearExploreContinuation: true,
         isSearchingOnline: true,
         isLoadingMoreOnline: false,
@@ -438,40 +439,89 @@ class MusicPlayerCubit extends Cubit<MusicPlayerState> {
     );
 
     try {
-      final page = await _ytMusicService.searchCatalogPage(
+      bool warmedFirstWave = false;
+      bool receivedAnyWave = false;
+
+      await for (final page in _ytMusicService.searchCatalogProgressive(
         trimmed,
         filter: activeFilter,
-      );
-      final cachedIds = (await _playerService.getCachedVideoIds()).toSet();
-      _cachedVideoIdsSet
-        ..clear()
-        ..addAll(cachedIds);
+        isCancelled: () => isClosed || gen != _searchGeneration,
+      )) {
+        if (isClosed || gen != _searchGeneration) return;
+        receivedAnyWave = true;
+
+        final hydrated = page.tracks
+            .map(
+              (t) => t.copyWith(
+                isCachedOffline: _cachedVideoIdsSet.contains(t.effectiveVideoId),
+              ),
+            )
+            .toList();
+
+        emit(
+          state.copyWith(
+            exploreTracks: hydrated,
+            exploreContinuationToken: page.continuationToken,
+            clearExploreContinuation: page.continuationToken == null,
+            isSearchingOnline: false,
+            isLoadingMoreOnline: page.isPartial,
+          ),
+        );
+
+        if (!warmedFirstWave && hydrated.isNotEmpty) {
+          warmedFirstWave = true;
+          _warmTopExploreUrls(hydrated);
+        }
+      }
+
       if (isClosed || gen != _searchGeneration) return;
-      final hydrated = page.tracks
-          .map(
-            (t) => t.copyWith(
-              isCachedOffline: cachedIds.contains(t.effectiveVideoId),
-            ),
-          )
-          .toList();
-      emit(
-        state.copyWith(
-          exploreTracks: hydrated,
-          exploreContinuationToken: page.continuationToken,
-          clearExploreContinuation: page.continuationToken == null,
-          isSearchingOnline: false,
-        ),
-      );
-      _warmTopExploreUrls(hydrated);
+      if (!receivedAnyWave ||
+          state.isSearchingOnline ||
+          state.isLoadingMoreOnline) {
+        emit(
+          state.copyWith(
+            isSearchingOnline: false,
+            isLoadingMoreOnline: false,
+          ),
+        );
+      }
+      unawaited(_syncCachedVideoIdsQuietly(gen));
     } catch (e) {
       if (isClosed || gen != _searchGeneration) return;
       emit(
         state.copyWith(
           isSearchingOnline: false,
+          isLoadingMoreOnline: false,
           errorMessage: 'Error buscando en YT Music: $e',
         ),
       );
     }
+  }
+
+  Future<void> _syncCachedVideoIdsQuietly(int expectedSearchGen) async {
+    try {
+      final cachedIds = (await _playerService.getCachedVideoIds()).toSet();
+      _cachedVideoIdsSet
+        ..clear()
+        ..addAll(cachedIds);
+      if (isClosed ||
+          expectedSearchGen != _searchGeneration ||
+          state.exploreTracks.isEmpty) {
+        return;
+      }
+      bool changed = false;
+      final updated = state.exploreTracks.map((t) {
+        final shouldCache = cachedIds.contains(t.effectiveVideoId);
+        if (t.isCachedOffline != shouldCache) {
+          changed = true;
+          return t.copyWith(isCachedOffline: shouldCache);
+        }
+        return t;
+      }).toList();
+      if (changed && !isClosed && expectedSearchGen == _searchGeneration) {
+        emit(state.copyWith(exploreTracks: updated));
+      }
+    } catch (_) {}
   }
 
   Future<void> setExploreFilter(YtMusicSearchFilter filter) async {
@@ -733,6 +783,7 @@ class MusicPlayerCubit extends Cubit<MusicPlayerState> {
   }
 
   void prewarmConnections() {
+    unawaited(_ytMusicService.warmUp());
     if (streamResolver != null) return;
     YoutubeExtractor.warmUpConnections();
   }
