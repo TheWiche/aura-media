@@ -106,6 +106,14 @@ class _TestStreamAudioPlayerService implements VyroAudioPlayerService {
   }
 
   @override
+  Future<void> prefetchStream({
+    required String videoId,
+    required String streamUrl,
+    String? userAgent,
+    int maxBytes = 196608,
+  }) async {}
+
+  @override
   Future<NativePlayerStateEvent> pause() async =>
       const NativePlayerStateEvent(isPlaying: false);
 
@@ -384,7 +392,7 @@ void main() {
       await cubit.searchOnlineMusic('Midnight Mirage');
       expect(cubit.state.exploreTracks.length, 1);
 
-      // Play online stream (triggers resolver, populates SimpleCache + Up Next radio)
+      // Play online stream (hits pre-warmed URL cache if already warmed, populates SimpleCache + Up Next radio)
       await cubit.playTrack(onlineTrack, queue: [onlineTrack]);
       await Future<void>.delayed(const Duration(milliseconds: 30));
 

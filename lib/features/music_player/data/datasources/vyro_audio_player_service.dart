@@ -148,6 +148,12 @@ abstract class VyroAudioPlayerService {
   Future<MusicCacheStats> getMusicCacheStats();
   Future<void> setMusicCacheLimitMb(int limitMb);
   Future<void> clearMusicCache();
+  Future<void> prefetchStream({
+    required String videoId,
+    required String streamUrl,
+    String? userAgent,
+    int maxBytes = 196608,
+  });
 
   Future<NativePlayerStateEvent> pause();
   Future<NativePlayerStateEvent> resume();
@@ -311,6 +317,27 @@ class NativeAndroidAudioPlayerService implements VyroAudioPlayerService {
     if (!Platform.isAndroid) return;
     try {
       await _channel.invokeMethod<bool>('clearMusicCache');
+    } catch (_) {}
+  }
+
+  @override
+  Future<void> prefetchStream({
+    required String videoId,
+    required String streamUrl,
+    String? userAgent,
+    int maxBytes = 196608,
+  }) async {
+    if (!Platform.isAndroid) return;
+    try {
+      await _channel.invokeMethod<bool>(
+        'prefetchStream',
+        {
+          'videoId': videoId,
+          'streamUrl': streamUrl,
+          'userAgent': userAgent,
+          'maxBytes': maxBytes,
+        },
+      );
     } catch (_) {}
   }
 

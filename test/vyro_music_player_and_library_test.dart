@@ -124,6 +124,14 @@ class _FakeAudioPlayerService implements VyroAudioPlayerService {
   }
 
   @override
+  Future<void> prefetchStream({
+    required String videoId,
+    required String streamUrl,
+    String? userAgent,
+    int maxBytes = 196608,
+  }) async {}
+
+  @override
   Future<NativePlayerStateEvent> pause() async {
     paused = true;
     final ev = NativePlayerStateEvent(

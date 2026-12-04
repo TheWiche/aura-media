@@ -26,14 +26,19 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.cache.CacheDataSink
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.ContentMetadata
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.extractor.DefaultExtractorsFactory
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
@@ -57,6 +62,7 @@ object VyroAudioEngine {
     private const val STREAM_CACHE_PREFIX = "ytm_"
 
     private val executor = Executors.newSingleThreadExecutor()
+    private val prefetchExecutor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val lock = Any()
 
@@ -406,6 +412,25 @@ object VyroAudioEngine {
                 clearMusicCache(context.applicationContext)
                 result.success(true)
             }
+            "prefetchStream" -> {
+                val videoId = call.argument<String>("videoId")?.trim()
+                val streamUrl = call.argument<String>("streamUrl")?.trim()
+                val userAgent = call.argument<String>("userAgent")?.trim()
+                val maxBytes = (call.argument<Number>("maxBytes")?.toLong() ?: (192L * 1024L))
+                    .coerceIn(32L * 1024L, 1024L * 1024L)
+                if (videoId.isNullOrEmpty() || streamUrl.isNullOrEmpty()) {
+                    result.success(false)
+                    return
+                }
+                prefetchStream(
+                    context.applicationContext,
+                    videoId = videoId,
+                    streamUrl = streamUrl,
+                    userAgent = userAgent,
+                    maxBytes = maxBytes,
+                )
+                result.success(true)
+            }
             else -> result.notImplemented()
         }
     }
@@ -513,8 +538,18 @@ object VyroAudioEngine {
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
             .build()
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                15_000, // minBufferMs
+                45_000, // maxBufferMs
+                250,    // bufferForPlaybackMs — instant first audio frame (~250ms)
+                750,    // bufferForPlaybackAfterRebufferMs
+            )
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build()
         val player = ExoPlayer.Builder(context.applicationContext)
             .setAudioAttributes(attrs, false)
+            .setLoadControl(loadControl)
             .build()
         player.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -591,6 +626,49 @@ object VyroAudioEngine {
         return player
     }
 
+    private fun acquireOrReusePlayerLocked(context: Context): ExoPlayer {
+        val existing = exoPlayer
+        if (existing != null) {
+            try {
+                existing.stop()
+                existing.clearMediaItems()
+                existing.volume = 1.0f
+                return existing
+            } catch (_: Exception) {
+                releasePlayerLocked(context)
+            }
+        }
+        return createConfiguredExoPlayer(context).also {
+            exoPlayer = it
+        }
+    }
+
+    private fun buildCacheDataSourceFactory(
+        cache: SimpleCache,
+        userAgent: String?,
+    ): CacheDataSource.Factory {
+        val httpFactory = DefaultHttpDataSource.Factory()
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(8000)
+            .setReadTimeoutMs(12000)
+            .apply {
+                if (!userAgent.isNullOrBlank()) {
+                    setUserAgent(userAgent)
+                }
+            }
+        val chunkedYoutubeFactory = DataSource.Factory {
+            VyroYoutubeChunkedDataSource(httpFactory.createDataSource())
+        }
+        return CacheDataSource.Factory()
+            .setCache(cache)
+            .setUpstreamDataSourceFactory(chunkedYoutubeFactory)
+            .setCacheWriteDataSinkFactory(
+                CacheDataSink.Factory()
+                    .setCache(cache)
+                    .setFragmentSize(512L * 1024L)
+            )
+    }
+
     private fun playFile(
         context: Context,
         path: String,
@@ -611,10 +689,8 @@ object VyroAudioEngine {
         requestAudioFocus(context)
 
         synchronized(lock) {
-            releasePlayerLocked(context)
-            val player = createConfiguredExoPlayer(context)
+            val player = acquireOrReusePlayerLocked(context)
             try {
-                exoPlayer = player
                 currentPath = file.absolutePath
                 currentTitle = title?.takeIf { it.isNotEmpty() } ?: file.nameWithoutExtension
                 currentArtist = artist?.takeIf { it.isNotEmpty() } ?: "Artista desconocido"
@@ -630,13 +706,8 @@ object VyroAudioEngine {
                 applyPlaybackSpeedLocked()
                 player.play()
             } catch (e: Exception) {
-                try {
-                    player.release()
-                } catch (_: Exception) {}
-                exoPlayer = null
+                releasePlayerLocked(context)
                 currentPath = null
-                isPrepared = false
-                isBuffering = false
                 result.error("PLAY_ERROR", e.message ?: "No se pudo reproducir el archivo", null)
                 return
             }
@@ -708,26 +779,11 @@ object VyroAudioEngine {
         val cachedArtFile = File(context.cacheDir, "thumb_ytm_${md5(videoId)}.jpg")
 
         synchronized(lock) {
-            releasePlayerLocked(context)
-            val player = createConfiguredExoPlayer(context)
+            val player = acquireOrReusePlayerLocked(context)
             try {
-                val httpFactory = DefaultHttpDataSource.Factory()
-                    .setAllowCrossProtocolRedirects(true)
-                    .setConnectTimeoutMs(12000)
-                    .setReadTimeoutMs(15000)
-                    .apply {
-                        if (!userAgent.isNullOrBlank()) {
-                            setUserAgent(userAgent)
-                        }
-                    }
-                val cacheDataSourceFactory = CacheDataSource.Factory()
-                    .setCache(cache)
-                    .setUpstreamDataSourceFactory(httpFactory)
-                    .setCacheWriteDataSinkFactory(
-                        CacheDataSink.Factory()
-                            .setCache(cache)
-                            .setFragmentSize(2L * 1024L * 1024L)
-                    )
+                val cacheDataSourceFactory = buildCacheDataSourceFactory(cache, userAgent)
+                val extractorsFactory = DefaultExtractorsFactory()
+                    .setConstantBitrateSeekingEnabled(true)
 
                 val effectiveUri = streamUrl?.takeIf { it.isNotBlank() }
                     ?: "https://vyro.cache/$cacheKey"
@@ -736,10 +792,11 @@ object VyroAudioEngine {
                     .setMediaId(videoId)
                     .setCustomCacheKey(cacheKey)
                     .build()
-                val mediaSource = ProgressiveMediaSource.Factory(cacheDataSourceFactory)
-                    .createMediaSource(mediaItem)
+                val mediaSource = ProgressiveMediaSource.Factory(
+                    cacheDataSourceFactory,
+                    extractorsFactory,
+                ).createMediaSource(mediaItem)
 
-                exoPlayer = player
                 currentPath = streamPathKey
                 currentTitle = title?.takeIf { it.isNotEmpty() } ?: "YouTube Music"
                 currentArtist = artist?.takeIf { it.isNotEmpty() } ?: "Artista desconocido"
@@ -758,13 +815,8 @@ object VyroAudioEngine {
                 applyPlaybackSpeedLocked()
                 player.play()
             } catch (e: Exception) {
-                try {
-                    player.release()
-                } catch (_: Exception) {}
-                exoPlayer = null
+                releasePlayerLocked(context)
                 currentPath = null
-                isPrepared = false
-                isBuffering = false
                 result.error("STREAM_ERROR", e.message ?: "No se pudo reproducir el stream", null)
                 return
             }
@@ -779,6 +831,47 @@ object VyroAudioEngine {
         emitState(completed = false)
         mainHandler.postDelayed(progressRunnable, 250L)
         result.success(buildStateMap(completed = false))
+    }
+
+    private fun prefetchStream(
+        context: Context,
+        videoId: String,
+        streamUrl: String,
+        userAgent: String?,
+        maxBytes: Long,
+    ) {
+        prefetchExecutor.execute {
+            val cache = getOrCreateCache(context)
+            val cacheKey = "$STREAM_CACHE_PREFIX$videoId"
+            val alreadyCached = try {
+                cache.getCachedBytes(cacheKey, 0L, 64L * 1024L) >= 64L * 1024L
+            } catch (_: Exception) {
+                false
+            }
+            if (alreadyCached) return@execute
+
+            val dataSource = buildCacheDataSourceFactory(cache, userAgent).createDataSource()
+            try {
+                val spec = DataSpec.Builder()
+                    .setUri(streamUrl)
+                    .setKey(cacheKey)
+                    .setPosition(0L)
+                    .setLength(maxBytes)
+                    .build()
+                dataSource.open(spec)
+                val buf = ByteArray(16 * 1024)
+                var totalRead = 0L
+                while (totalRead < maxBytes) {
+                    val toRead = minOf(buf.size.toLong(), maxBytes - totalRead).toInt()
+                    val n = dataSource.read(buf, 0, toRead)
+                    if (n == C.RESULT_END_OF_INPUT) break
+                    if (n > 0) totalRead += n
+                }
+            } catch (_: Exception) {
+            } finally {
+                try { dataSource.close() } catch (_: Exception) {}
+            }
+        }
     }
 
     private fun cacheRemoteArtwork(
@@ -1369,5 +1462,179 @@ object VyroAudioEngine {
     private fun md5(input: String): String {
         val digest = MessageDigest.getInstance("MD5").digest(input.toByteArray())
         return digest.joinToString("") { "%02x".format(it) }
+    }
+}
+
+/**
+ * Bypass YouTube CDN bandwidth throttling on googlevideo.com streams:
+ * DefaultHttpDataSource normally issues open-ended `Range: bytes=0-` headers,
+ * which causes YouTube CDNs to throttle download rate to ~40 KB/s.
+ * Rewriting requests to bounded `&range=start-end` query parameters (first
+ * 256 KB burst + 1 MB chunks, omitting HTTP `Range:` header) yields HTTP 200
+ * responses at full speed (>1 MB/s) while staying seamless to ExoPlayer & SimpleCache.
+ */
+@OptIn(UnstableApi::class)
+private class VyroYoutubeChunkedDataSource(
+    private val upstream: DataSource,
+) : DataSource {
+    companion object {
+        private const val FIRST_CHUNK_BYTES = 262_144L   // 256 KB instant startup burst
+        private const val NEXT_CHUNK_BYTES = 1_048_576L  // 1 MB high-throughput segments
+    }
+
+    private var activeBaseUri: Uri? = null
+    private var cleanBaseUri: Uri? = null
+    private var activeHeaders: Map<String, String> = emptyMap()
+    private var activeFlags: Int = 0
+    private var passthroughMode: Boolean = false
+
+    private var totalKnownLength: Long = -1L
+    private var currentOffset: Long = 0L
+    private var requestedRemaining: Long = -1L
+    private var chunkBytesRemainingExpected: Long = 0L
+    private var chunkBytesRead: Long = 0L
+    private var isFirstChunk: Boolean = true
+    private var upstreamOpened: Boolean = false
+
+    override fun addTransferListener(transferListener: TransferListener) {
+        upstream.addTransferListener(transferListener)
+    }
+
+    override fun open(dataSpec: DataSpec): Long {
+        activeBaseUri = dataSpec.uri
+        val host = dataSpec.uri.host?.lowercase().orEmpty()
+        if (!host.contains("googlevideo.com")) {
+            passthroughMode = true
+            upstreamOpened = true
+            return upstream.open(dataSpec)
+        }
+
+        passthroughMode = false
+        val clen = dataSpec.uri.getQueryParameter("clen")?.toLongOrNull()
+        totalKnownLength = if (clen != null && clen > 0L) clen else -1L
+        val startPos = dataSpec.position.coerceAtLeast(0L)
+        if (totalKnownLength > 0L && startPos >= totalKnownLength) {
+            currentOffset = startPos
+            requestedRemaining = 0L
+            return 0L
+        }
+
+        currentOffset = startPos
+        requestedRemaining = if (dataSpec.length != C.LENGTH_UNSET.toLong()) dataSpec.length else -1L
+        cleanBaseUri = stripRangeQueryParam(dataSpec.uri)
+        activeHeaders = dataSpec.httpRequestHeaders.filterKeys { !it.equals("Range", ignoreCase = true) }
+        activeFlags = dataSpec.flags
+        isFirstChunk = true
+        upstreamOpened = false
+
+        if (!openNextChunk()) {
+            return 0L
+        }
+
+        return when {
+            requestedRemaining >= 0L -> requestedRemaining
+            totalKnownLength > 0L -> (totalKnownLength - startPos).coerceAtLeast(0L)
+            else -> C.LENGTH_UNSET.toLong()
+        }
+    }
+
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+        if (passthroughMode) {
+            return upstream.read(buffer, offset, length)
+        }
+        if (length == 0) return 0
+
+        for (attempt in 0..1) {
+            if (requestedRemaining == 0L || (totalKnownLength > 0L && currentOffset >= totalKnownLength)) {
+                return C.RESULT_END_OF_INPUT
+            }
+            if (!upstreamOpened && !openNextChunk()) {
+                return C.RESULT_END_OF_INPUT
+            }
+
+            val bytesRead = upstream.read(buffer, offset, length)
+            if (bytesRead > 0) {
+                currentOffset += bytesRead
+                chunkBytesRead += bytesRead
+                if (requestedRemaining > 0L) {
+                    requestedRemaining = (requestedRemaining - bytesRead).coerceAtLeast(0L)
+                }
+                return bytesRead
+            }
+
+            if (bytesRead == C.RESULT_END_OF_INPUT) {
+                closeUpstreamSafely()
+                if (chunkBytesRead < chunkBytesRemainingExpected || chunkBytesRemainingExpected <= 0L) {
+                    return C.RESULT_END_OF_INPUT
+                }
+            }
+        }
+        return C.RESULT_END_OF_INPUT
+    }
+
+    override fun getUri(): Uri? = activeBaseUri ?: upstream.uri
+
+    override fun getResponseHeaders(): Map<String, List<String>> = upstream.responseHeaders
+
+    override fun close() {
+        activeBaseUri = null
+        cleanBaseUri = null
+        if (upstreamOpened || passthroughMode) {
+            closeUpstreamSafely()
+        }
+        passthroughMode = false
+    }
+
+    private fun openNextChunk(): Boolean {
+        val base = cleanBaseUri ?: return false
+        val desiredLen = if (isFirstChunk) FIRST_CHUNK_BYTES else NEXT_CHUNK_BYTES
+        isFirstChunk = false
+
+        var chunkLen = desiredLen
+        if (requestedRemaining > 0L) {
+            chunkLen = minOf(chunkLen, requestedRemaining)
+        }
+        if (totalKnownLength > 0L) {
+            val left = totalKnownLength - currentOffset
+            if (left <= 0L) return false
+            chunkLen = minOf(chunkLen, left)
+        }
+        if (chunkLen <= 0L) return false
+
+        val chunkEnd = currentOffset + chunkLen - 1L
+        val chunkUri = base.buildUpon()
+            .appendQueryParameter("range", "$currentOffset-$chunkEnd")
+            .build()
+        val chunkSpec = DataSpec.Builder()
+            .setUri(chunkUri)
+            .setHttpRequestHeaders(activeHeaders)
+            .setFlags(activeFlags)
+            .build()
+
+        upstream.open(chunkSpec)
+        chunkBytesRemainingExpected = chunkLen
+        chunkBytesRead = 0L
+        upstreamOpened = true
+        return true
+    }
+
+    private fun closeUpstreamSafely() {
+        upstreamOpened = false
+        try {
+            upstream.close()
+        } catch (_: Exception) {}
+    }
+
+    private fun stripRangeQueryParam(uri: Uri): Uri {
+        if (!uri.queryParameterNames.contains("range")) return uri
+        val builder = uri.buildUpon().clearQuery()
+        for (name in uri.queryParameterNames) {
+            if (name != "range") {
+                for (value in uri.getQueryParameters(name)) {
+                    builder.appendQueryParameter(name, value)
+                }
+            }
+        }
+        return builder.build()
     }
 }

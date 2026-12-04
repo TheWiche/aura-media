@@ -87,6 +87,10 @@ class MusicPlayerCubit extends Cubit<MusicPlayerState> {
   Timer? _sleepTimer;
   Timer? _eqPersistTimer;
   Timer? _cacheRefreshTimer;
+  Timer? _nextPrefetchTimer;
+  final Set<String> _cachedVideoIdsSet = <String>{};
+  final Map<String, PlaybackStreamInfo> _resolvedStreamCache = {};
+  final Map<String, Future<PlaybackStreamInfo>> _inflightStreamResolutions = {};
   bool _isSeeking = false;
   int _playGeneration = 0;
 
@@ -248,6 +252,9 @@ class MusicPlayerCubit extends Cubit<MusicPlayerState> {
       if (isClosed) return;
 
       final cachedIdSet = cachedIds.toSet();
+      _cachedVideoIdsSet
+        ..clear()
+        ..addAll(cachedIdSet);
       final cachedMeta = SettingsService.instance.getCachedYtMusicTracks();
       final cachedTracks = <VyroAudioTrack>[];
       for (final vid in cachedIds) {
@@ -319,6 +326,9 @@ class MusicPlayerCubit extends Cubit<MusicPlayerState> {
     try {
       final stats = await _playerService.getMusicCacheStats();
       final cachedIds = (await _playerService.getCachedVideoIds()).toSet();
+      _cachedVideoIdsSet
+        ..clear()
+        ..addAll(cachedIds);
       if (isClosed) return;
       final syncedExplore = state.exploreTracks
           .map(
@@ -353,6 +363,9 @@ class MusicPlayerCubit extends Cubit<MusicPlayerState> {
   }
 
   Future<void> clearMusicCache() async {
+    _nextPrefetchTimer?.cancel();
+    _cachedVideoIdsSet.clear();
+    _resolvedStreamCache.clear();
     await _playerService.clearMusicCache();
     await SettingsService.instance.clearCachedYtMusicTracks();
     if (isClosed) return;
@@ -406,6 +419,9 @@ class MusicPlayerCubit extends Cubit<MusicPlayerState> {
     try {
       final results = await _ytMusicService.searchSongs(trimmed);
       final cachedIds = (await _playerService.getCachedVideoIds()).toSet();
+      _cachedVideoIdsSet
+        ..clear()
+        ..addAll(cachedIds);
       if (isClosed) return;
       final hydrated = results
           .map(
@@ -420,6 +436,7 @@ class MusicPlayerCubit extends Cubit<MusicPlayerState> {
           isSearchingOnline: false,
         ),
       );
+      _warmTopExploreUrls(hydrated);
     } catch (e) {
       if (isClosed) return;
       emit(
@@ -542,16 +559,94 @@ class MusicPlayerCubit extends Cubit<MusicPlayerState> {
   }
 
   Future<PlaybackStreamInfo> _resolveStreamInfo(String videoId) {
+    final cached = _resolvedStreamCache[videoId];
+    if (cached != null) return Future<PlaybackStreamInfo>.value(cached);
+
+    final inflight = _inflightStreamResolutions[videoId];
+    if (inflight != null) return inflight;
+
     final quality = SettingsService.instance.getStreamingQuality();
     final customResolver = streamResolver;
-    if (customResolver != null) {
-      return customResolver(videoId, quality);
+    final Future<PlaybackStreamInfo> rawFuture = customResolver != null
+        ? customResolver(videoId, quality)
+        : (_ownedExtractor ??= YoutubeExtractor()).resolveAudioStreamForPlayback(
+            videoId,
+            quality: quality,
+          );
+
+    final tracked = rawFuture.then((info) {
+      if (_resolvedStreamCache.length >= 100) {
+        _resolvedStreamCache.remove(_resolvedStreamCache.keys.first);
+      }
+      _resolvedStreamCache[videoId] = info;
+      return info;
+    }).whenComplete(() {
+      _inflightStreamResolutions.remove(videoId);
+    });
+
+    _inflightStreamResolutions[videoId] = tracked;
+    return tracked;
+  }
+
+  void _warmTopExploreUrls(List<VyroAudioTrack> tracks) {
+    if (isClosed || tracks.isEmpty) return;
+    final candidates = tracks
+        .where(
+          (t) =>
+              t.isStreamTrack &&
+              !t.isCachedOffline &&
+              t.effectiveVideoId != null &&
+              !_resolvedStreamCache.containsKey(t.effectiveVideoId),
+        )
+        .take(2)
+        .toList();
+    for (final t in candidates) {
+      final vid = t.effectiveVideoId!;
+      unawaited(
+        _resolveStreamInfo(vid).then<void>((info) {
+          if (!isClosed && candidates.first.effectiveVideoId == vid) {
+            unawaited(
+              _playerService.prefetchStream(
+                videoId: vid,
+                streamUrl: info.streamUrl,
+                userAgent: info.userAgent,
+                maxBytes: 196608,
+              ),
+            );
+          }
+        }).catchError((_) {}),
+      );
     }
-    _ownedExtractor ??= YoutubeExtractor();
-    return _ownedExtractor!.resolveAudioStreamForPlayback(
-      videoId,
-      quality: quality,
-    );
+  }
+
+  void _scheduleNextTrackPrefetch(int currentIndex) {
+    _nextPrefetchTimer?.cancel();
+    if (currentIndex < 0 || currentIndex + 1 >= state.queue.length) return;
+    final nextTrack = state.queue[currentIndex + 1];
+    final vid = nextTrack.effectiveVideoId;
+    if (!nextTrack.isStreamTrack ||
+        vid == null ||
+        vid.isEmpty ||
+        _cachedVideoIdsSet.contains(vid)) {
+      return;
+    }
+
+    _nextPrefetchTimer = Timer(const Duration(seconds: 2), () {
+      if (isClosed) return;
+      unawaited(
+        _resolveStreamInfo(vid).then<void>((info) {
+          if (isClosed) return;
+          unawaited(
+            _playerService.prefetchStream(
+              videoId: vid,
+              streamUrl: info.streamUrl,
+              userAgent: info.userAgent,
+              maxBytes: 196608,
+            ),
+          );
+        }).catchError((_) {}),
+      );
+    });
   }
 
   void _scheduleCacheStatsRefresh() {
@@ -567,30 +662,32 @@ class MusicPlayerCubit extends Cubit<MusicPlayerState> {
     if (index < 0 || index >= state.queue.length) return;
     final track = state.queue[index];
     final generation = ++_playGeneration;
+    _nextPrefetchTimer?.cancel();
 
     try {
+      final vid = track.effectiveVideoId;
+      final bool isCachedInMemory = track.isStreamTrack &&
+          vid != null &&
+          (_cachedVideoIdsSet.contains(vid) || track.isCachedOffline);
+
       emit(
         state.copyWith(
           currentIndex: index,
           position: Duration.zero,
           duration: track.duration,
           isPlaying: true,
-          isBuffering: track.isStreamTrack && !track.isCachedOffline,
+          isBuffering: track.isStreamTrack && !isCachedInMemory,
           clearError: true,
         ),
       );
 
       late final NativePlayerStateEvent nativeState;
       if (track.isStreamTrack) {
-        final vid = track.effectiveVideoId;
         if (vid == null || vid.isEmpty) {
           throw Exception('ID de canción no válido');
         }
-        final cachedIds = await _playerService.getCachedVideoIds();
-        if (isClosed || generation != _playGeneration) return;
 
-        final isCached = cachedIds.contains(vid);
-        if (isCached) {
+        if (isCachedInMemory) {
           try {
             nativeState = await _playerService.playStream(
               videoId: vid,
@@ -602,6 +699,7 @@ class MusicPlayerCubit extends Cubit<MusicPlayerState> {
               durationMs: track.durationMs,
             );
           } catch (_) {
+            _cachedVideoIdsSet.remove(vid);
             final info = await _resolveStreamInfo(vid);
             if (isClosed || generation != _playGeneration) return;
             nativeState = await _playerService.playStream(
@@ -630,11 +728,15 @@ class MusicPlayerCubit extends Cubit<MusicPlayerState> {
           );
         }
 
-        await SettingsService.instance.saveCachedYtMusicTrack(
-          vid,
-          track.toJsonMap(),
+        _cachedVideoIdsSet.add(vid);
+        unawaited(
+          SettingsService.instance.saveCachedYtMusicTrack(
+            vid,
+            track.toJsonMap(),
+          ),
         );
         _scheduleCacheStatsRefresh();
+        _scheduleNextTrackPrefetch(index);
       } else {
         nativeState = await _playerService.playFile(
           track.path,
@@ -648,10 +750,6 @@ class MusicPlayerCubit extends Cubit<MusicPlayerState> {
 
       if (isClosed || generation != _playGeneration) return;
 
-      final eqInfo = await _playerService.getEqualizerInfo();
-      await SettingsService.instance.recordRecentTrackPath(track.path);
-      if (isClosed || generation != _playGeneration) return;
-
       emit(
         state.copyWith(
           currentIndex: index,
@@ -661,12 +759,10 @@ class MusicPlayerCubit extends Cubit<MusicPlayerState> {
           duration: nativeState.duration > Duration.zero
               ? nativeState.duration
               : track.duration,
-          recentPaths: SettingsService.instance.getRecentTrackPaths(),
-          eqMinLevelMb: eqInfo.minLevelMb,
-          eqMaxLevelMb: eqInfo.maxLevelMb,
-          eqCenterFreqsHz: eqInfo.centerFreqsHz,
         ),
       );
+
+      unawaited(_recordPlaybackMetadata(track, generation));
     } catch (e) {
       if (isClosed || generation != _playGeneration) return;
       emit(
@@ -677,6 +773,28 @@ class MusicPlayerCubit extends Cubit<MusicPlayerState> {
         ),
       );
     }
+  }
+
+  Future<void> _recordPlaybackMetadata(
+    VyroAudioTrack track,
+    int generation,
+  ) async {
+    try {
+      final results = await Future.wait<dynamic>([
+        _playerService.getEqualizerInfo(),
+        SettingsService.instance.recordRecentTrackPath(track.path),
+      ]);
+      if (isClosed || generation != _playGeneration) return;
+      final eqInfo = results[0] as EqualizerHardwareInfo;
+      emit(
+        state.copyWith(
+          recentPaths: SettingsService.instance.getRecentTrackPaths(),
+          eqMinLevelMb: eqInfo.minLevelMb,
+          eqMaxLevelMb: eqInfo.maxLevelMb,
+          eqCenterFreqsHz: eqInfo.centerFreqsHz,
+        ),
+      );
+    } catch (_) {}
   }
 
   Future<void> togglePlayPause() async {
@@ -997,6 +1115,7 @@ class MusicPlayerCubit extends Cubit<MusicPlayerState> {
     _sleepTimer?.cancel();
     _eqPersistTimer?.cancel();
     _cacheRefreshTimer?.cancel();
+    _nextPrefetchTimer?.cancel();
     _stateSub?.cancel();
     _remoteSub?.cancel();
     _errorSub?.cancel();

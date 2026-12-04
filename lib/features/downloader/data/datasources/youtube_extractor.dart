@@ -1812,13 +1812,68 @@ class YoutubeExtractor {
     );
   }
 
+  static final http.Client _fastDirectHttp = http.Client();
+  static final Map<String, _CachedPlaybackEntry> _playbackUrlCache = {};
+  static final Map<String, Future<PlaybackStreamInfo>> _inflightPlayback = {};
+  static const String _kAndroidVrUa =
+      'com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip';
+
+  /// Returns a valid in-memory cached stream if resolved within the last 90 minutes.
+  PlaybackStreamInfo? getCachedPlaybackStream(
+    String videoIdOrUrl, {
+    StreamingAudioQuality quality = StreamingAudioQuality.auto,
+  }) {
+    final vid = extractVideoId(videoIdOrUrl) ?? videoIdOrUrl.trim();
+    final key = '${vid}_${quality.name}';
+    final cached = _playbackUrlCache[key];
+    if (cached != null && DateTime.now().isBefore(cached.expiresAt)) {
+      return cached.info;
+    }
+    _playbackUrlCache.remove(key);
+    return null;
+  }
+
   /// Resolves a direct streamable audio URL + matching User-Agent for Media3
   /// ExoPlayer streaming & automatic offline caching.
+  /// Uses a fast direct Innertube ANDROID_VR request (~350-450ms) with
+  /// keep-alive + in-memory caching, falling back to full manifest only if needed.
   Future<PlaybackStreamInfo> resolveAudioStreamForPlayback(
     String videoIdOrUrl, {
     StreamingAudioQuality quality = StreamingAudioQuality.auto,
-  }) async {
+  }) {
     final videoIdStr = extractVideoId(videoIdOrUrl) ?? videoIdOrUrl.trim();
+    final cacheKey = '${videoIdStr}_${quality.name}';
+
+    final hit = getCachedPlaybackStream(videoIdStr, quality: quality);
+    if (hit != null) return Future<PlaybackStreamInfo>.value(hit);
+
+    final inflight = _inflightPlayback[cacheKey];
+    if (inflight != null) return inflight;
+
+    final future = _resolveAudioStreamInternal(videoIdStr, quality).then((info) {
+      if (_playbackUrlCache.length >= 120) {
+        _playbackUrlCache.remove(_playbackUrlCache.keys.first);
+      }
+      _playbackUrlCache[cacheKey] = _CachedPlaybackEntry(
+        info: info,
+        expiresAt: DateTime.now().add(const Duration(minutes: 90)),
+      );
+      return info;
+    }).whenComplete(() {
+      _inflightPlayback.remove(cacheKey);
+    });
+
+    _inflightPlayback[cacheKey] = future;
+    return future;
+  }
+
+  Future<PlaybackStreamInfo> _resolveAudioStreamInternal(
+    String videoIdStr,
+    StreamingAudioQuality quality,
+  ) async {
+    final fast = await _fastDirectInnertubeAudio(videoIdStr, quality);
+    if (fast != null) return fast;
+
     final videoId = VideoId(videoIdStr);
     final manifestResult = await _getFastManifest(videoId);
     var manifest = manifestResult.manifest;
@@ -1883,10 +1938,162 @@ class YoutubeExtractor {
     );
   }
 
+  Future<PlaybackStreamInfo?> _fastDirectInnertubeAudio(
+    String videoId,
+    StreamingAudioQuality quality,
+  ) async {
+    try {
+      final response = await _fastDirectHttp
+          .post(
+            Uri.parse(
+              'https://youtubei.googleapis.com/youtubei/v1/player?prettyPrint=false',
+            ),
+            headers: const {
+              'Content-Type': 'application/json',
+              'User-Agent': _kAndroidVrUa,
+            },
+            body: jsonEncode({
+              'context': {
+                'client': {
+                  'clientName': 'ANDROID_VR',
+                  'clientVersion': '1.60.19',
+                  'deviceMake': 'Oculus',
+                  'deviceModel': 'Quest 3',
+                  'androidSdkVersion': 32,
+                  'osName': 'Android',
+                  'osVersion': '12L',
+                  'hl': 'en',
+                  'gl': 'US',
+                },
+              },
+              'videoId': videoId,
+              'contentCheckOk': true,
+              'racyCheckOk': true,
+            }),
+          )
+          .timeout(const Duration(seconds: 5));
+
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        return null;
+      }
+      final root = jsonDecode(response.body);
+      if (root is! Map<String, dynamic>) return null;
+
+      final playability =
+          root['playabilityStatus'] as Map<String, dynamic>?;
+      if (playability?['status'] != 'OK') return null;
+
+      final streamingData = root['streamingData'] as Map<String, dynamic>?;
+      final rawAdaptive = streamingData?['adaptiveFormats'];
+      if (rawAdaptive is! List || rawAdaptive.isEmpty) return null;
+
+      final candidates = <_FastAudioFormat>[];
+      for (final item in rawAdaptive) {
+        if (item is! Map<String, dynamic>) continue;
+        final mime = (item['mimeType'] as String? ?? '').toLowerCase();
+        if (!mime.startsWith('audio/')) continue;
+        final url = (item['url'] as String?)?.trim();
+        if (url == null || url.isEmpty) continue;
+        final bitrate = (item['bitrate'] as num?)?.toInt() ?? 0;
+        final itag = (item['itag'] as num?)?.toInt() ?? 0;
+        final contentLength =
+            int.tryParse((item['contentLength'] ?? '').toString()) ?? 0;
+        final audioTrack = item['audioTrack'] as Map<String, dynamic>?;
+        final isDefaultTrack =
+            audioTrack == null || audioTrack['audioIsDefault'] == true;
+        final isDrc = item['isDrc'] == true;
+        candidates.add(
+          _FastAudioFormat(
+            itag: itag,
+            url: url,
+            mimeType: mime,
+            bitrate: bitrate,
+            contentLength: contentLength,
+            isDefaultTrack: isDefaultTrack,
+            isDrc: isDrc,
+          ),
+        );
+      }
+      if (candidates.isEmpty) return null;
+
+      final defaultPool = candidates.where((c) => c.isDefaultTrack).toList();
+      final primaryPool = defaultPool.isNotEmpty ? defaultPool : candidates;
+      final nonDrcPool = primaryPool.where((c) => !c.isDrc).toList();
+      final pool = nonDrcPool.isNotEmpty ? nonDrcPool : primaryPool;
+      pool.sort((a, b) => b.bitrate.compareTo(a.bitrate));
+
+      _FastAudioFormat picked;
+      switch (quality) {
+        case StreamingAudioQuality.low:
+          final aboveFloor = pool.where((s) => s.bitrate >= 44000).toList();
+          picked = (aboveFloor.isNotEmpty ? aboveFloor : pool).last;
+          break;
+        case StreamingAudioQuality.medium:
+          picked = pool.reduce((best, item) {
+            final bestDiff = (best.bitrate - 128000).abs();
+            final itemDiff = (item.bitrate - 128000).abs();
+            return itemDiff < bestDiff ? item : best;
+          });
+          break;
+        case StreamingAudioQuality.auto:
+          final aac140 = pool.where(
+            (s) => s.mimeType.startsWith('audio/mp4') && s.bitrate >= 96000,
+          );
+          if (aac140.isNotEmpty) {
+            picked = aac140.first;
+          } else {
+            final opusFast = pool.where(
+              (s) => s.mimeType.startsWith('audio/webm') && s.bitrate >= 90000,
+            );
+            picked = opusFast.isNotEmpty ? opusFast.first : pool.first;
+          }
+          break;
+        case StreamingAudioQuality.high:
+          picked = pool.first;
+          break;
+      }
+
+      return PlaybackStreamInfo(
+        videoId: videoId,
+        streamUrl: picked.url,
+        userAgent: _kAndroidVrUa,
+        sizeBytes: picked.contentLength,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
   void close() {
     _yt.close();
     _httpClient.close();
   }
+}
+
+class _CachedPlaybackEntry {
+  final PlaybackStreamInfo info;
+  final DateTime expiresAt;
+  const _CachedPlaybackEntry({required this.info, required this.expiresAt});
+}
+
+class _FastAudioFormat {
+  final int itag;
+  final String url;
+  final String mimeType;
+  final int bitrate;
+  final int contentLength;
+  final bool isDefaultTrack;
+  final bool isDrc;
+
+  const _FastAudioFormat({
+    required this.itag,
+    required this.url,
+    required this.mimeType,
+    required this.bitrate,
+    required this.contentLength,
+    required this.isDefaultTrack,
+    required this.isDrc,
+  });
 }
 
 class PlaybackStreamInfo {
