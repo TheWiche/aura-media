@@ -2017,6 +2017,7 @@ class YoutubeExtractor {
         final audioTrack = item['audioTrack'] as Map<String, dynamic>?;
         final isDefaultTrack =
             audioTrack == null || audioTrack['audioIsDefault'] == true;
+        final audioChannels = (item['audioChannels'] as num?)?.toInt() ?? 2;
         final isDrc = item['isDrc'] == true;
         candidates.add(
           _FastAudioFormat(
@@ -2025,6 +2026,7 @@ class YoutubeExtractor {
             mimeType: mime,
             bitrate: bitrate,
             contentLength: contentLength,
+            audioChannels: audioChannels,
             isDefaultTrack: isDefaultTrack,
             isDrc: isDrc,
           ),
@@ -2034,8 +2036,10 @@ class YoutubeExtractor {
 
       final defaultPool = candidates.where((c) => c.isDefaultTrack).toList();
       final primaryPool = defaultPool.isNotEmpty ? defaultPool : candidates;
-      final nonDrcPool = primaryPool.where((c) => !c.isDrc).toList();
-      final pool = nonDrcPool.isNotEmpty ? nonDrcPool : primaryPool;
+      final stereoPool = primaryPool.where((c) => c.audioChannels <= 2).toList();
+      final stereoOrPrimary = stereoPool.isNotEmpty ? stereoPool : primaryPool;
+      final nonDrcPool = stereoOrPrimary.where((c) => !c.isDrc).toList();
+      final pool = nonDrcPool.isNotEmpty ? nonDrcPool : stereoOrPrimary;
       pool.sort((a, b) => b.bitrate.compareTo(a.bitrate));
 
       _FastAudioFormat picked;
@@ -2098,6 +2102,7 @@ class _FastAudioFormat {
   final String mimeType;
   final int bitrate;
   final int contentLength;
+  final int audioChannels;
   final bool isDefaultTrack;
   final bool isDrc;
 
@@ -2107,6 +2112,7 @@ class _FastAudioFormat {
     required this.mimeType,
     required this.bitrate,
     required this.contentLength,
+    required this.audioChannels,
     required this.isDefaultTrack,
     required this.isDrc,
   });
